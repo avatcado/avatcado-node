@@ -1,317 +1,234 @@
 declare const __VERSION__: string;
 
-import {
-  AvatcadoError,
-  AuthenticationError,
-  ValidationError,
-  RateLimitError,
-  UpstreamError,
-} from './errors.js';
+import { AvatcadoError, ValidationError } from './errors.js';
+import { asRecord, envelope, FieldError, type Fields } from './parse.js';
+import { responseError, parseRateLimitHeaders } from './http-error.js';
+import type { AvatcadoOptions, AvatcadoResult, FetchTransport, RateLimitInfo, RequestOptions, RequestTrace } from './types.js';
 
-import type { AvatcadoResult, RateLimitInfo } from './types.js';
-
-const AUTHENTICATION_CODES = new Set(['unauthorized', 'tier_insufficient', 'forbidden', 'key_revoked']);
-const VALIDATION_CODES = new Set([
-  'invalid_vat_format',
-  'invalid_eori_format',
-  'missing_parameter',
-  'validation_error',
-  'invalid_json',
-]);
-const RATE_LIMIT_CODES = new Set(['rate_limit_exceeded', 'burst_limit_exceeded']);
-const UPSTREAM_CODES = new Set(['upstream_unavailable', 'upstream_member_state_unavailable']);
-
-export function snakeToCamel(value: unknown): unknown {
-  if (value === null || value === undefined) return value;
-  if (Array.isArray(value)) return value.map(snakeToCamel);
-  if (typeof value === 'object') {
-    const result: Record<string, unknown> = {};
-    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      const camelKey = key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
-      result[camelKey] = snakeToCamel(val);
-    }
-    return result;
-  }
-  return value;
-}
-
-function parseRateLimitHeader(headers: Headers, name: string): number | null {
-  const value = headers.get(name);
-  if (value === null) return null;
-  const num = Number(value);
-  return Number.isNaN(num) ? null : num;
-}
-
-/**
- * Reads Retry-After as seconds. The API sends whole seconds; a proxy may send an HTTP date,
- * which is converted to seconds from now. Anything else is `null`, never `NaN`.
- */
-export function parseRetryAfter(headers: Headers): number | null {
-  const raw = headers.get('retry-after');
-  if (raw === null || raw.trim() === '') return null;
-  const seconds = Number(raw);
-  if (Number.isFinite(seconds)) return seconds >= 0 ? seconds : null;
-  const date = Date.parse(raw);
-  if (Number.isNaN(date)) return null;
-  return Math.max(0, Math.ceil((date - Date.now()) / 1000));
-}
-
-export function parseRateLimitHeaders(headers: Headers): RateLimitInfo {
-  return {
-    limit: parseRateLimitHeader(headers, 'x-ratelimit-limit'),
-    remaining: parseRateLimitHeader(headers, 'x-ratelimit-remaining'),
-    reset: headers.get('x-ratelimit-reset'),
-    retryAfter: parseRetryAfter(headers),
-    burstLimit: parseRateLimitHeader(headers, 'x-burst-limit'),
-    burstRemaining: parseRateLimitHeader(headers, 'x-burst-remaining'),
-  };
-}
-
-function buildError(
-  message: string,
-  code: string,
-  statusCode: number,
-  requestId: string | null,
-  docsUrl: string,
-  retryAfter: number | null,
-  details: Array<{ field: string; message: string }> | null,
-  vatNumber: string | null,
-  requesterVatNumber: string | null,
-  validationId: string | null,
-): AvatcadoError {
-  if (AUTHENTICATION_CODES.has(code)) {
-    return new AuthenticationError(message, code, statusCode, requestId, docsUrl, vatNumber, requesterVatNumber);
-  }
-  if (VALIDATION_CODES.has(code)) {
-    return new ValidationError(message, code, statusCode, requestId, docsUrl, details, vatNumber, requesterVatNumber);
-  }
-  if (RATE_LIMIT_CODES.has(code)) {
-    return new RateLimitError(message, code, statusCode, requestId, docsUrl, retryAfter, vatNumber, requesterVatNumber);
-  }
-  if (UPSTREAM_CODES.has(code)) {
-    return new UpstreamError(
-      message, code, statusCode, requestId, docsUrl, retryAfter, vatNumber, requesterVatNumber, validationId,
-    );
-  }
-  return new AvatcadoError(message, code, statusCode, requestId, docsUrl, details, vatNumber, requesterVatNumber);
-}
-
-export interface HttpRequestOptions {
+interface HttpRequestOptions {
   query?: Record<string, string>;
   body?: unknown;
-  requestId?: string;
+  request?: RequestOptions;
+  pathTemplate?: string;
 }
 
-export interface HttpClientOptions {
-  /** Extra attempts after a retryable failure. 0 turns retries off. */
-  maxRetries?: number;
-  /** Longest wait before one retry, in milliseconds. A longer Retry-After is not retried. */
-  maxRetryDelay?: number;
+type HttpResult =
+  | { data: { json: unknown; headers: Headers; status: number }; error: null }
+  | { data: null; error: AvatcadoError; burstRefusal?: boolean };
+
+const MAX_TIMER_MS = 2_147_483_647;
+
+function checkedBaseUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+    if ((url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) &&
+        !url.username && !url.password && !/[?#]/.test(value)) {
+      return url.href.replace(/\/+$/, '');
+    }
+  } catch {
+    // The URL constructor's error would disclose the URL.
+  }
+  throw new AvatcadoError('Set baseUrl to an HTTPS endpoint or loopback URL.', 'invalid_configuration', 0, null, '');
 }
 
-type HttpResult = AvatcadoResult<{ json: unknown; headers: Headers; status: number }>;
-
-const DEFAULT_MAX_RETRY_DELAY = 60_000;
-const BACKOFF_BASE_MS = 500;
-const BACKOFF_CAP_MS = 8_000;
-
-function setRetryAfter(error: AvatcadoError, retryAfter: number | null): AvatcadoError {
-  // Set after construction so the error classes keep their positional constructor signatures.
-  (error as { retryAfter: number | null }).retryAfter = retryAfter;
-  return error;
+function validTimeout(value: number): boolean {
+  return Number.isFinite(value) && value >= 1 && value <= MAX_TIMER_MS;
 }
 
-/**
- * How long to wait before retrying `error`, in milliseconds, or `null` when it must not be retried.
- *
- * A burst-limit 429 and a 503 are answers from the API saying the request was not processed, so
- * they are retried on every method. A timeout, a network error, a 502 and a 504 leave open whether
- * the request was processed, so they are retried only when the request is safe to repeat (GET).
- */
-export function retryDelayMs(
-  error: AvatcadoError,
-  idempotent: boolean,
-  attempt: number,
-  maxRetryDelay: number,
-): number | null {
-  const notProcessed =
-    (error.statusCode === 429 && error.code === 'burst_limit_exceeded') || error.statusCode === 503;
-  const outcomeUnknown =
-    error.code === 'timeout' || error.code === 'network_error' || error.statusCode === 502 || error.statusCode === 504;
-  if (!notProcessed && !(idempotent && outcomeUnknown)) return null;
+function retryDelay(error: AvatcadoError, refused: boolean, method: string, attempt: number, maxDelay: number): number | null {
+  // Burst limiting precedes dispatch. Even a 503 from a proxy may follow a completed write.
+  const transient = [502, 503, 504].includes(error.statusCode) ||
+    (error.statusCode === 0 && (error.code === 'timeout' || error.code === 'network_error'));
+  if (!refused && !(method === 'GET' && transient)) return null;
 
   if (error.retryAfter !== null) {
     const wait = error.retryAfter * 1000;
-    return wait <= maxRetryDelay ? wait : null;
+    return wait <= maxDelay ? wait : null;
   }
-  const backoff = Math.min(BACKOFF_CAP_MS, BACKOFF_BASE_MS * 2 ** attempt);
-  const jittered = backoff / 2 + Math.random() * (backoff / 2);
-  return Math.min(jittered, maxRetryDelay);
+  const backoff = Math.min(8000, 500 * 2 ** attempt);
+  return Math.min(backoff * (0.5 + Math.random() / 2), maxDelay);
 }
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(finish, ms);
+    function finish() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    }
+    signal?.addEventListener('abort', finish, { once: true });
+  });
+}
+
+function failure(code: string, message: string, requestId?: string): HttpResult {
+  return { data: null, error: new AvatcadoError(message, code, 0, requestId ?? null, '') };
+}
+
+function cancelled(requestId?: string): HttpResult {
+  return failure('aborted', 'Request cancelled.', requestId);
+}
 
 export class HttpClient {
-  private readonly apiKey: string;
-  private readonly baseUrl: string;
-  private readonly timeout: number;
-  private readonly maxRetries: number;
-  private readonly maxRetryDelay: number;
+  readonly #apiKey: string;
+  readonly #baseUrl: string;
+  readonly #timeout: number;
+  readonly #totalTimeout?: number;
+  readonly #maxRetries: number;
+  readonly #maxRetryDelay: number;
+  readonly #fetch?: FetchTransport;
+  readonly #onAttempt?: AvatcadoOptions['onAttempt'];
 
-  constructor(apiKey: string, baseUrl: string, timeout: number, options: HttpClientOptions = {}) {
-    this.apiKey = apiKey;
-    this.baseUrl = baseUrl;
-    this.timeout = timeout;
+  constructor(apiKey: string, baseUrl: string, timeout: number, options: AvatcadoOptions = {}) {
+    this.#apiKey = apiKey;
+    this.#baseUrl = checkedBaseUrl(baseUrl);
+    if (!validTimeout(timeout) || (options.totalTimeout !== undefined && !validTimeout(options.totalTimeout))) {
+      throw new AvatcadoError('Use positive timeouts in milliseconds.', 'invalid_configuration', 0, null, '');
+    }
+    this.#timeout = timeout;
+    this.#totalTimeout = options.totalTimeout;
     const maxRetries = Number(options.maxRetries ?? 0);
-    this.maxRetries = Number.isFinite(maxRetries) ? Math.max(0, Math.floor(maxRetries)) : 0;
-    const maxRetryDelay = Number(options.maxRetryDelay ?? DEFAULT_MAX_RETRY_DELAY);
-    this.maxRetryDelay = Number.isFinite(maxRetryDelay) && maxRetryDelay >= 0 ? maxRetryDelay : DEFAULT_MAX_RETRY_DELAY;
+    this.#maxRetries = Number.isFinite(maxRetries) ? Math.max(0, Math.floor(maxRetries)) : 0;
+    const maxDelay = Number(options.maxRetryDelay ?? 60_000);
+    this.#maxRetryDelay = maxDelay >= 0 && maxDelay <= MAX_TIMER_MS ? maxDelay : 60_000;
+    this.#fetch = options.fetch;
+    this.#onAttempt = options.onAttempt;
   }
 
-  async request(method: string, path: string, options?: HttpRequestOptions): Promise<HttpResult> {
-    const idempotent = method === 'GET';
-    for (let attempt = 0; ; attempt++) {
-      const result = await this.attempt(method, path, options);
-      if (!result.error || attempt >= this.maxRetries) return result;
-      const wait = retryDelayMs(result.error, idempotent, attempt, this.maxRetryDelay);
-      if (wait === null) return result;
-      await sleep(wait);
-    }
-  }
-
-  private async attempt(method: string, path: string, options?: HttpRequestOptions): Promise<HttpResult> {
-    const url = new URL(`${this.baseUrl}${path}`);
-    if (options?.query) {
-      for (const [key, value] of Object.entries(options.query)) {
-        url.searchParams.set(key, value);
-      }
-    }
-
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${this.apiKey}`,
-      Accept: 'application/json',
-      'User-Agent': `avatcado-node/${__VERSION__}`,
-    };
-    if (options?.requestId) {
-      headers['X-Request-Id'] = options.requestId;
-    }
-
-    const init: RequestInit = { method, headers };
-    if (options?.body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-      init.body = JSON.stringify(options.body);
-    }
-
-    // The timer stays armed until the body is read: a server that sends headers and then
-    // stalls must not hang the caller.
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), this.timeout);
-    init.signal = controller.signal;
-
+  async request<D, M>(
+    method: string,
+    path: string,
+    options: HttpRequestOptions,
+    decode: (data: unknown, meta: Fields & { requestId: string }) => { data: D; meta: M },
+  ): Promise<AvatcadoResult<{ data: D; meta: M; rateLimit: RateLimitInfo }>> {
+    const response = await this.#request(method, path, options);
+    if (response.error) return { data: null, error: response.error };
+    const { json, headers, status } = response.data;
+    const rateLimit = parseRateLimitHeaders(headers);
     try {
-      let response: Response;
-      try {
-        response = await fetch(url.toString(), init);
-      } catch (error) {
-        if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
-          return { data: null, error: this.timeoutError() };
-        }
-        return {
-          data: null,
-          error: new AvatcadoError(
-            error instanceof Error ? error.message : 'Network request failed',
-            'network_error',
-            0,
-            null,
-            '',
-          ),
-        };
-      }
-
-      if (!response.ok) {
-        return await this.handleErrorResponse(response, controller.signal);
-      }
-
-      let json: unknown;
-      try {
-        json = await response.json();
-      } catch {
-        if (controller.signal.aborted) return { data: null, error: this.timeoutError() };
-        return {
-          data: null,
-          error: new AvatcadoError(
-            `Expected JSON response but received unparseable body (HTTP ${response.status})`,
-            'parse_error',
-            response.status,
-            response.headers.get('x-request-id'),
-            '',
-          ),
-        };
-      }
-
-      return { data: { json, headers: response.headers, status: response.status }, error: null };
-    } finally {
-      clearTimeout(timeoutId);
+      const { data, meta } = envelope(json);
+      return { data: { ...decode(data, meta), rateLimit }, error: null };
+    } catch (problem) {
+      const message = problem instanceof FieldError ? problem.message : 'Malformed response.';
+      const id = asRecord(asRecord(json).meta).request_id;
+      const requestId = headers.get('x-request-id') ??
+        (typeof id === 'string' ? id : options.request?.requestId ?? null);
+      const error = new AvatcadoError(message, 'parse_error', status, requestId, '');
+      return { data: null, error: Object.assign(error, { rateLimit, retryAfter: rateLimit.retryAfter }) };
     }
   }
 
-  private timeoutError(): AvatcadoError {
-    return new AvatcadoError(`Request timed out after ${this.timeout}ms`, 'timeout', 0, null, '');
-  }
-
-  private async handleErrorResponse(response: Response, signal: AbortSignal): Promise<AvatcadoResult<never>> {
-    const retryAfter = parseRetryAfter(response.headers);
-
-    let body: Record<string, unknown> | undefined;
-    try {
-      body = (await response.json()) as Record<string, unknown>;
-    } catch {
-      if (signal.aborted) return { data: null, error: this.timeoutError() };
-      // No JSON body: a gateway answered instead of the API. The headers still identify the request.
+  async #request(method: string, path: string, options: HttpRequestOptions): Promise<HttpResult> {
+    const { requestId, signal, totalTimeout = this.#totalTimeout } = options.request ?? {};
+    if (totalTimeout !== undefined && !validTimeout(totalTimeout)) {
+      return failure('invalid_configuration', 'Use a positive totalTimeout in milliseconds.', requestId);
+    }
+    if (requestId !== undefined && (typeof requestId !== 'string' || /[^\x20-\x7e]/.test(requestId))) {
       return {
-        data: null,
-        error: setRetryAfter(
-          new AvatcadoError(
-            `HTTP ${response.status}: ${response.statusText}`,
-            'unknown_error',
-            response.status,
-            response.headers.get('x-request-id'),
-            '',
-          ),
-          retryAfter,
-        ),
+        data: null, error: new ValidationError('Use a printable ASCII requestId.', 'validation_error', 400, null, ''),
       };
     }
+    const deadline = totalTimeout === undefined ? Infinity : performance.now() + totalTimeout;
+    const url = new URL(this.#baseUrl + path);
+    for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, value);
+    const body = options.body === undefined ? undefined : JSON.stringify(options.body);
 
-    const errorObj =
-      typeof body === 'object' && body !== null && !Array.isArray(body)
-        ? (body.error ?? body)
-        : {};
-    const error = (typeof errorObj === 'object' && errorObj !== null ? errorObj : {}) as Record<string, unknown>;
-    const rawMeta = typeof body === 'object' && body !== null ? body.meta : undefined;
-    const meta = (typeof rawMeta === 'object' && rawMeta !== null ? rawMeta : {}) as Record<string, unknown>;
-    const message = typeof error.message === 'string' ? error.message : `HTTP ${response.status}`;
-    const code = typeof error.code === 'string' ? error.code : 'unknown_error';
-    const requestId =
-      typeof meta.request_id === 'string' ? meta.request_id : response.headers.get('x-request-id');
-    const docsUrl = typeof error.docs_url === 'string' ? error.docs_url : '';
+    for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) return cancelled(requestId);
+      const start = performance.now();
+      const timeout = Math.min(this.#timeout, deadline - start);
+      if (timeout <= 0) return failure('timeout', 'Request timed out.', requestId);
+      const result = await this.#attempt(url.href, method, body, Math.ceil(timeout), requestId, signal);
+      this.#trace({
+        method, path: options.pathTemplate ?? path, attempt: attempt + 1,
+        statusCode: result.error ? result.error.statusCode : result.data.status,
+        durationMs: Math.round(performance.now() - start),
+      });
+      if (!result.error || attempt >= this.#maxRetries) return result;
+      const wait = retryDelay(result.error, result.burstRefusal === true, method, attempt, this.#maxRetryDelay);
+      if (wait === null || wait >= deadline - performance.now()) return result;
+      await sleep(wait, signal);
+    }
+  }
 
-    const details = Array.isArray(error.details) ? (error.details as Array<{ field: string; message: string }>) : null;
-    const vatNumber = typeof error.vat_number === 'string' ? error.vat_number : null;
-    const requesterVatNumber = typeof error.requester_vat_number === 'string' ? error.requester_vat_number : null;
-    const validationId = typeof meta.validation_id === 'string' ? meta.validation_id : null;
+  #trace(event: RequestTrace) {
+    if (!this.#onAttempt) return;
+    try {
+      void Promise.resolve(this.#onAttempt(event)).catch(() => {});
+    } catch {
+      // A diagnostics callback cannot change the result or trigger a retry.
+    }
+  }
 
-    const builtError = setRetryAfter(
-      buildError(
-        message, code, response.status, requestId, docsUrl, retryAfter, details, vatNumber, requesterVatNumber, validationId,
-      ),
-      retryAfter,
-    );
-    // Set after construction so the error classes keep their positional constructor signatures.
-    if (typeof error.eori_number === 'string') {
-      (builtError as { eoriNumber: string | null }).eoriNumber = error.eori_number;
+  async #attempt(
+    url: string, method: string, body: string | undefined, timeout: number, requestId?: string, parent?: AbortSignal,
+  ): Promise<HttpResult> {
+    const headers: Record<string, string> = {
+      Authorization: 'Bearer ' + this.#apiKey,
+      Accept: 'application/json',
+      'User-Agent': 'avatcado-node/' + __VERSION__,
+    };
+    if (requestId) headers['X-Request-Id'] = requestId;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+
+    const controller = new AbortController();
+    const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
+    const timer = setTimeout(() => controller.abort(), timeout);
+    const interrupted = () => parent?.aborted
+      ? cancelled(requestId)
+      : failure('timeout', 'Request timed out after ' + timeout + 'ms', requestId);
+
+    // Keep cancellation active through the entire body read. Racing also bounds
+    // third-party transports that ignore the supplied signal.
+    let stop!: () => void;
+    const interruption = new Promise<HttpResult>(resolve => {
+      stop = () => resolve(interrupted());
+      signal.addEventListener('abort', stop, { once: true });
+    });
+    try {
+      const init: RequestInit = { method, headers, body, signal, redirect: 'manual' };
+      const exchange = this.#exchange(url, init, requestId);
+      return await Promise.race([interruption, exchange]);
+    } catch (error) {
+      if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) return interrupted();
+      return failure('network_error', 'Network request failed', requestId);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+    }
+  }
+
+  async #exchange(url: string, init: RequestInit, requestId?: string): Promise<HttpResult> {
+    const response = await (this.#fetch ?? globalThis.fetch)(url, init);
+    const { headers, status } = response;
+    const id = headers.get('x-request-id') ?? requestId ?? null;
+    const failure = (message: string, code: string): HttpResult => {
+      const rateLimit = parseRateLimitHeaders(headers);
+      const error = new AvatcadoError(message, code, status, id, '');
+      return { data: null, error: Object.assign(error, { rateLimit, retryAfter: rateLimit.retryAfter }) };
+    };
+    if (response.redirected || (status >= 300 && status < 400)) {
+      void response.body?.cancel().catch(() => {});
+      return failure('API redirect refused.', 'redirect_error');
     }
 
-    return { data: null, error: builtError };
+    let json: unknown;
+    try {
+      json = await response.json();
+    } catch {
+      if (response.ok) {
+        return failure('Expected JSON response.', 'parse_error');
+      }
+    }
+    if (!response.ok) {
+      const body = asRecord(json);
+      const detail = asRecord(body.error);
+      const burstRefusal = status === 429 && detail.code === 'burst_limit_exceeded' &&
+        typeof detail.message === 'string' && typeof asRecord(body.meta).request_id === 'string';
+      return { data: null, error: responseError(response, json, requestId), burstRefusal };
+    }
+    return { data: { json, headers, status }, error: null };
   }
 }

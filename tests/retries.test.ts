@@ -176,15 +176,18 @@ describe('maxRetries', () => {
     }
   });
 
-  it('retries a POST on a burst 429 and on a 503, where nothing was processed', async () => {
-    const spy = mockSequence(
-      apiError(429, 'burst_limit_exceeded', { 'retry-after': '1' }),
-      apiError(503, 'internal_error', { 'retry-after': '5' }),
-      ok(OK_ASYNC),
-    );
+  it('retries a POST only for an explicit pre-dispatch burst refusal', async () => {
+    const spy = mockSequence(apiError(429, 'burst_limit_exceeded', { 'retry-after': '1' }), ok(OK_ASYNC));
     const { error } = await settle(client(2).vat.validateAsync({ vatNumber: 'DE123456789' }));
     expect(error).toBeNull();
-    expect(spy).toHaveBeenCalledTimes(3);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('never retries a POST on a 503, including one with a Retry-After', async () => {
+    const spy = mockSequence(apiError(503, 'internal_error', { 'retry-after': '5' }), ok(OK_ASYNC));
+    const { error } = await settle(client(2).vat.validateAsync({ vatNumber: 'DE123456789' }));
+    expect(error?.statusCode).toBe(503);
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 
   it('sends the same X-Request-Id on every attempt', async () => {

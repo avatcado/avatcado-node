@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Configure, test, list, inspect and replay webhooks with `client.webhooks`. Use `verifyWebhook` to verify raw bytes locally and `webhookEventKey` to identify a job across deliveries.
+- Inject a per-client `fetch` transport, cancel with `signal`, limit a whole call with `totalTimeout` and trace attempts with `onAttempt`.
+- Inspect limits on HTTP errors and get monthly quota details on `RateLimitError`.
+- Exercise application code without credentials using `@avatcado/node/testing`, the checkout app and a signed receiver example.
+- Check every public operation against shared fixtures. Verify the packed package in a clean TypeScript, CommonJS and ES module consumer.
+
+### Changed
+
+- Writes retry only after an explicit pre-dispatch burst refusal. A 503 may follow a completed submission or delivery. GET requests retain their transient failure retry policy. Retries still default to zero.
+- Error messages exclude untrusted response and transport text. Read echoed request fields directly where needed. Sensitive fields are omitted from ordinary error serialization.
+- Redirects are refused. Custom endpoints require HTTPS outside loopback. Invalid client configuration throws an `AvatcadoError`.
+- Malformed nested responses return `parse_error`. New client error codes include `aborted`, `redirect_error`, `invalid_configuration`, `invalid_signature`, `invalid_timestamp` and `invalid_payload`. Update exhaustive switches over `ClientErrorCode`.
+- `npm test` is always offline. `npm run test:live` requires a loopback gateway and uses only a synthetic credential.
+
 ## 0.9.0
 
 EORI number checks, the `fallback` option, opt-in retries, and fixes for request options the SDK could not send. No breaking changes; see "Changed" for two behaviours that differ from 0.8.0.
@@ -67,7 +85,7 @@ Meta now reports which registry answered and distinguishes cache hits from natio
 
 ### Deprecated
 
-- `BatchResultError.meta.vatNumber` — use `item.error.vatNumber` instead. Still populated; not scheduled for removal.
+- `BatchResultError.meta.vatNumber` - use `item.error.vatNumber` instead. Still populated; not scheduled for removal.
 
 ## 0.6.1
 
@@ -77,7 +95,7 @@ Meta now reports which registry answered and distinguishes cache hits from natio
 
 ## 0.6.0
 
-Rebrand from **Vatly** to **Avatcado**. This is a breaking release — the package, public identifiers, environment variable, and default endpoint all changed. Migrate by reinstalling under the new name and renaming imports/usages.
+Rebrand from **Vatly** to **Avatcado**. This is a breaking release - the package, public identifiers, environment variable, and default endpoint all changed. Migrate by reinstalling under the new name and renaming imports/usages.
 
 ### Breaking Changes
 
@@ -85,7 +103,7 @@ Rebrand from **Vatly** to **Avatcado**. This is a breaking release — the packa
 - **Default client class** `Vatly` renamed to `Avatcado` (default and named export)
 - **Error class** `VatlyError` renamed to `AvatcadoError` (also the static `Avatcado.AvatcadoError`). The `AuthenticationError`, `ValidationError`, `RateLimitError`, and `UpstreamError` subclass names are unchanged.
 - **Types** `VatlyOptions` → `AvatcadoOptions`, `VatlyResult<T>` → `AvatcadoResult<T>`
-- **Environment variable** `VATLY_API_KEY` → `AVATCADO_API_KEY` (no fallback — set the new name)
+- **Environment variable** `VATLY_API_KEY` → `AVATCADO_API_KEY` (no fallback - set the new name)
 - **Default base URL** changed from `https://api.vatly.dev` to `https://api.avatcado.com`
 - **User-Agent** header changed from `vatly-node/<version>` to `avatcado-node/<version>`
 
@@ -129,8 +147,8 @@ Sync SDK with latest Vatly API surface.
 - **Error codes**: `forbidden`, `key_revoked`, `key_limit_reached`, `upstream_member_state_unavailable`, `internal_error`
 - **`sourceStatus`** field on `ResponseMeta` and `BatchItemMeta` (`'live' | 'unavailable' | 'degraded' | null`)
 - **Burst rate limit headers**: `burstLimit` and `burstRemaining` on `RateLimitInfo`
-- **`error.details`** property on `VatlyError` — surfaces `details` array from 422 `validation_error` responses
-- **`BatchResponseMeta`** type — slimmer meta type for batch responses (only `requestId`, `mode`, `requestDurationMs`)
+- **`error.details`** property on `VatlyError` - surfaces `details` array from 422 `validation_error` responses
+- **`BatchResponseMeta`** type - slimmer meta type for batch responses (only `requestId`, `mode`, `requestDurationMs`)
 
 ### Changed
 

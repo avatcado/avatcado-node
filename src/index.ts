@@ -6,7 +6,9 @@ import {
   UpstreamError,
 } from './errors.js';
 
+import { WebhookVerificationError } from './webhook-verification.js';
 import { HttpClient } from './http.js';
+import { Webhooks } from './resources/webhooks.js';
 import { Vat } from './resources/vat.js';
 import { Rates } from './resources/rates.js';
 import { Eori } from './resources/eori.js';
@@ -21,35 +23,17 @@ class Avatcado {
   static ValidationError = ValidationError;
   static RateLimitError = RateLimitError;
   static UpstreamError = UpstreamError;
+  static WebhookVerificationError = WebhookVerificationError;
 
   readonly vat: Vat;
   readonly rates: Rates;
   readonly eori: Eori;
+  readonly webhooks: Webhooks;
 
-  constructor(keyOrConfig: string | AvatcadoOptions) {
-    let apiKey: string;
-    let baseUrl: string;
-    let timeout: number;
-    let maxRetries: number | undefined;
-    let maxRetryDelay: number | undefined;
-
-    if (typeof keyOrConfig === 'string') {
-      apiKey = keyOrConfig;
-      baseUrl = DEFAULT_BASE_URL;
-      timeout = DEFAULT_TIMEOUT;
-    } else {
-      apiKey = keyOrConfig.apiKey ?? '';
-      baseUrl = keyOrConfig.baseUrl ?? DEFAULT_BASE_URL;
-      timeout = keyOrConfig.timeout ?? DEFAULT_TIMEOUT;
-      maxRetries = keyOrConfig.maxRetries;
-      maxRetryDelay = keyOrConfig.maxRetryDelay;
-    }
-
-    if (!apiKey) {
-      apiKey = process.env.AVATCADO_API_KEY ?? '';
-    }
-
-    if (!apiKey) {
+  constructor(keyOrConfig: string | AvatcadoOptions = {}) {
+    const options = typeof keyOrConfig === 'string' ? { apiKey: keyOrConfig } : keyOrConfig;
+    const apiKey = options.apiKey || process.env.AVATCADO_API_KEY;
+    if (!apiKey?.trim()) {
       throw new AvatcadoError(
         'No API key provided. Pass it to the constructor or set AVATCADO_API_KEY environment variable.',
         'missing_api_key',
@@ -59,21 +43,28 @@ class Avatcado {
       );
     }
 
-    const http = new HttpClient(apiKey, baseUrl, timeout, { maxRetries, maxRetryDelay });
+    const http = new HttpClient(
+      apiKey, options.baseUrl ?? DEFAULT_BASE_URL, options.timeout ?? DEFAULT_TIMEOUT, options,
+    );
     this.vat = new Vat(http);
     this.rates = new Rates(http);
     this.eori = new Eori(http);
+    this.webhooks = new Webhooks(http);
   }
 }
 
 export default Avatcado;
 export { Avatcado, AvatcadoError, AuthenticationError, ValidationError, RateLimitError, UpstreamError };
+export { Webhooks };
+export * from './webhook-verification.js';
 export { Vat } from './resources/vat.js';
 export { Rates } from './resources/rates.js';
 export { Eori } from './resources/eori.js';
 export { isBatchSuccess } from './types.js';
 export type {
   AvatcadoOptions,
+  FetchTransport,
+  RequestTrace,
   RequestOptions,
   ValidationFlags,
   AvatcadoResult,
@@ -112,4 +103,12 @@ export type {
   EoriSourceStatus,
   EoriResponseMeta,
   EoriValidateResponse,
+  WebhookResponse,
+  WebhookConfig,
+  SetWebhookConfigParams,
+  WebhookAttempt,
+  WebhookDelivery,
+  WebhookDeliverySummary,
+  ListDeliveriesParams,
+  WebhookDeliveryPage,
 } from './types.js';

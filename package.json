@@ -15,11 +15,23 @@
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
       }
+    },
+    "./testing": {
+      "import": {
+        "types": "./dist/testing.d.mts",
+        "default": "./dist/testing.mjs"
+      },
+      "require": {
+        "types": "./dist/testing.d.ts",
+        "default": "./dist/testing.js"
+      }
     }
   },
   "sideEffects": false,
   "files": [
-    "dist"
+    "dist",
+    "examples",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": ">=20.19"
@@ -27,8 +39,12 @@
   "scripts": {
     "build": "tsup",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
-    "prepublishOnly": "npm run build"
+    "test:live": "vitest run --config vitest.live.config.ts",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json",
+    "verify:compat": "tsup && node scripts/verify-package.mjs --baseline",
+    "verify:package": "tsup && node scripts/verify-package.mjs",
+    "check": "npm run typecheck && node scripts/verify-tests.mjs && npm run verify:package && node --test scripts/verification.test.mjs",
+    "prepublishOnly": "npm run check"
   },
   "keywords": [
     "vat",
@@ -45,7 +61,7 @@
     "vies",
     "hmrc"
   ],
-  "author": "Avatcado",
+  "author": "Remco de Jongh",
   "license": "MIT",
   "repository": {
     "type": "git",

@@ -1,64 +1,43 @@
-import { HttpClient, snakeToCamel, parseRateLimitHeaders } from '../http.js';
-import { asRecord, requireArray, requireField, toParseError } from '../parse.js';
-import type {
-  AvatcadoResult,
-  ListRatesResponse,
-  GetRateResponse,
-  RequestOptions,
-  VatRate,
-} from '../types.js';
+import { ValidationError } from '../errors.js';
+import type { HttpClient } from '../http.js';
+import { count, id, list, number, object } from '../parse.js';
+import type { AvatcadoResult, ListRatesResponse, GetRateResponse, RequestOptions, VatRate } from '../types.js';
+
+function rate(raw: unknown): VatRate {
+  const data = object(raw);
+  return {
+    ...data,
+    countryCode: id(data.countryCode, 'country_code'),
+    countryName: id(data.countryName, 'country_name'),
+    currency: id(data.currency, 'currency'),
+    standardRate: number(data.standardRate, 'standard_rate'),
+    updatedAt: id(data.updatedAt, 'updated_at'),
+    otherRates: list(data.otherRates, 'other_rates').map(item => {
+      const other = object(item, 'other_rates');
+      return { ...other, rate: number(other.rate, 'rate'), type: id(other.type, 'type') };
+    }),
+  };
+}
 
 export class Rates {
   constructor(private readonly http: HttpClient) {}
 
+  /** Get VAT and GST rates for all supported countries. */
   async list(options?: RequestOptions): Promise<AvatcadoResult<ListRatesResponse>> {
-    const result = await this.http.request('GET', '/v1/rates', { requestId: options?.requestId });
-    if (result.error) return result;
-
-    const payload = asRecord<{ data?: unknown; meta?: unknown }>(snakeToCamel(result.data.json));
-
-    try {
-      const context = 'ListRatesResponse';
-      const meta = asRecord<{ requestId?: string; count?: number }>(payload.meta);
-      const data = requireArray<VatRate>(payload.data, 'data', context);
-      return {
-        data: {
-          data,
-          meta: {
-            ...meta,
-            requestId: requireField(meta.requestId, 'request_id', context),
-            count: meta.count ?? data.length,
-          },
-          rateLimit: parseRateLimitHeaders(result.data.headers),
-        },
-        error: null,
-      };
-    } catch (err) {
-      return { data: null, error: toParseError(err, result.data) };
-    }
+    return this.http.request('GET', '/v1/rates', { request: options }, (raw, meta) => {
+      const data = list(raw, 'data').map(rate);
+      return { data, meta: { ...meta, count: meta.count == null ? data.length : count(meta.count, 'count') } };
+    });
   }
 
+  /** Get rates for a two-letter country code such as NL. */
   async get(countryCode: string, options?: RequestOptions): Promise<AvatcadoResult<GetRateResponse>> {
-    const result = await this.http.request('GET', `/v1/rates/${encodeURIComponent(countryCode)}`, {
-      requestId: options?.requestId,
-    });
-    if (result.error) return result;
-
-    const payload = asRecord<{ data?: VatRate | null; meta?: unknown }>(snakeToCamel(result.data.json));
-
-    try {
-      const context = 'GetRateResponse';
-      const meta = asRecord<{ requestId?: string }>(payload.meta);
-      return {
-        data: {
-          data: requireField(payload.data, 'data', context),
-          meta: { ...meta, requestId: requireField(meta.requestId, 'request_id', context) },
-          rateLimit: parseRateLimitHeaders(result.data.headers),
-        },
-        error: null,
-      };
-    } catch (err) {
-      return { data: null, error: toParseError(err, result.data) };
+    if (typeof countryCode !== 'string' || !/^[a-z]{2}$/i.test(countryCode)) {
+      return { data: null, error: new ValidationError('Use a two-letter country code.', 'validation_error', 400, null, '') };
     }
+    return this.http.request('GET', '/v1/rates/' + countryCode, {
+      request: options,
+      pathTemplate: '/v1/rates/{country_code}',
+    }, (raw, meta) => ({ data: rate(raw), meta }));
   }
 }

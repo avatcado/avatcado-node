@@ -1,6 +1,11 @@
+import type { ClientErrorCode, ErrorCode, RateLimitInfo } from './types.js';
+
 export class AvatcadoError extends Error {
-  readonly code: string;
+  /** Known codes autocomplete while allowing future server codes. */
+  readonly code: ErrorCode | ClientErrorCode | (string & {});
   readonly statusCode: number;
+  /** Rate limit headers on an HTTP error. Null when no response arrived. */
+  readonly rateLimit: RateLimitInfo | null = null;
   readonly requestId: string | null;
   readonly docsUrl: string;
   readonly details: Array<{ field: string; message: string }> | null;
@@ -36,6 +41,12 @@ export class AvatcadoError extends Error {
     this.details = details;
     this.vatNumber = vatNumber;
     this.requesterVatNumber = requesterVatNumber;
+
+    // Preserve direct property access for existing callers without exposing request
+    // context to common serializers, console inspection or object spread.
+    for (const field of ['requestId', 'docsUrl', 'details', 'vatNumber', 'requesterVatNumber', 'eoriNumber', 'rateLimit']) {
+      Object.defineProperty(this, field, { enumerable: false });
+    }
   }
 }
 
@@ -71,6 +82,10 @@ export class ValidationError extends AvatcadoError {
 }
 
 export class RateLimitError extends AvatcadoError {
+  readonly plan: 'free' | 'pro' | 'business' | null = null;
+  readonly limit: number | null = null;
+  readonly resetsAt: string | null = null;
+  readonly upgradeUrl: string | null = null;
   readonly retryAfter: number | null;
 
   constructor(
@@ -108,5 +123,6 @@ export class UpstreamError extends AvatcadoError {
     this.name = 'UpstreamError';
     this.retryAfter = retryAfter;
     this.validationId = validationId;
+    Object.defineProperty(this, 'validationId', { enumerable: false });
   }
 }
