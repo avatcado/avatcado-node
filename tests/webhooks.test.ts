@@ -168,12 +168,17 @@ describe('no duplicate writes', () => {
     ['delete', c => c.webhooks.deleteConfig()],
   ];
   it.each(writes)('never resends %s after an ambiguous failure', async (_name, call) => {
+    const error = { code: 'burst_limit_exceeded', message: 'slow down' };
+    const meta = { request_id: 'id' };
     for (const failure of [
       async () => { throw new Error('dropped'); },
       async () => { throw new DOMException('timeout', 'AbortError'); },
       async () => new Response(null, { status: 429 }),
       async () => Response.json({ code: 'burst_limit_exceeded' }, { status: 429 }),
       async () => Response.json({ error: { code: 'burst_limit_exceeded' } }, { status: 429 }),
+      async () => Response.json({ error, meta: { request_id: ' ' } }, { status: 429 }),
+      async () => Response.json({ error: { ...error, message: ' ' }, meta }, { status: 429 }),
+      async () => Response.json({ error, meta, data: { sent: true } }, { status: 429 }),
       async () => new Response(null, { status: 502 }),
       async () => new Response(null, { status: 503 }),
       async () => new Response(null, { status: 504 }),

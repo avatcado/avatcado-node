@@ -55,7 +55,7 @@ export class Vat {
   async validateAsync(params: AsyncValidateParams): Promise<AvatcadoResult<AsyncValidateResponse>> {
     if (!number(params?.vatNumber)) return invalid('vat_number is required');
     const body = { vat_number: params.vatNumber.trim(), ...options(params) };
-    return this.http.request('POST', '/v1/validate/async', { body, request: params }, (raw, meta) => ({
+    return this.http.request('POST', '/v1/validate/async', { body, request: params, expectedStatus: 202 }, (raw, meta) => ({
       data: asyncData(raw), meta,
     }));
   }
@@ -64,7 +64,7 @@ export class Vat {
   async validateBatchAsync(params: AsyncBatchValidateParams): Promise<AvatcadoResult<AsyncBatchValidateResponse>> {
     if (!numbers(params?.vatNumbers)) return invalid('At least one VAT number is required');
     const body = { vat_numbers: params.vatNumbers.map(v => v.trim()), ...options(params) };
-    return this.http.request('POST', '/v1/validate/async/batch', { body, request: params }, (raw, meta) => ({
+    return this.http.request('POST', '/v1/validate/async/batch', { body, request: params, expectedStatus: 202 }, (raw, meta) => ({
       data: asyncBatchData(raw), meta,
     }));
   }

@@ -118,7 +118,9 @@ EORI uses the first three states. A national register cannot issue a VIES consul
 
 ### Asynchronous requests
 
-[Async validation](https://docs.avatcado.com/async-validation) requires Pro or Business, an enabled webhook and a live key. Test keys are rejected. A 202 acknowledges submission only. Match the single job's `data.requestId` to the callback's `meta.requestId`. The submission's `meta.requestId` traces the HTTP call. For a batch, match `data.batchId`. An all-rejected batch has status `completed` and `batchId: null`. No callback follows. Only accepted items can appear in `batch.completed`.
+[Async validation](https://docs.avatcado.com/async-validation) requires Pro or Business, an enabled webhook and a live key. Test keys are rejected. A 202 acknowledges submission only. Match the single job's `data.requestId` to the callback's `meta.requestId`. The submission's `meta.requestId` traces the HTTP call.
+
+For a batch, check `data.rejected` immediately. The accepted count plus the number of rejected items must equal `data.total`. If any items were accepted, the status is `pending`. Match `data.batchId` to the callback for those items. An all-rejected batch has status `completed` and a null `batchId`. No callback follows.
 
 ## Webhooks
 
@@ -196,7 +198,7 @@ Use `fetch` to inject a per-client transport. It receives a URL string and `Requ
 
 Pass `signal`, `requestId` and `totalTimeout` alongside the input fields on any call. For positional methods such as `rates.get('NL', options)` and `webhooks.getDelivery(id, options)`, pass them last. For methods without input fields, pass an options object. A caller cancellation stops requests and retry waits with `aborted`. `timeout` covers each attempt and response body, default 30,000 ms. Optional `totalTimeout` covers the whole call, including waits.
 
-Retries default to zero. Set `maxRetries` to allow extra attempts. All methods may retry a structured `429 burst_limit_exceeded` refusal before dispatch. Only GET operations may retry timeouts, network failures, 502, 503 or 504. The SDK honors `Retry-After` in seconds or HTTP-date form. Otherwise it waits with jitter, starting at up to 500 ms and doubling to a ceiling of 8 seconds. If the requested wait exceeds `maxRetryDelay` (default 60,000 ms) or the remaining budget, the error is returned immediately.
+Retries default to zero. Set `maxRetries` to allow extra attempts. All methods may retry a `429` response with `error.code` set to `burst_limit_exceeded`, a nonblank `error.message` and `meta.request_id`, and no `data` field. Only GET operations may retry timeouts, network failures, 502, 503 or 504. The SDK honors `Retry-After` in seconds or HTTP-date form. Otherwise it waits with jitter, starting at up to 500 ms and doubling to a ceiling of 8 seconds. If the requested wait exceeds `maxRetryDelay` (default 60,000 ms) or the remaining budget, the error is returned immediately.
 
 An interrupted submission, test send or replay may already have succeeded. Check delivery history before trying again. `X-Request-Id` provides correlation only.
 
@@ -220,6 +222,8 @@ Use opaque request IDs. Avoid logging whole responses, environment variables, ra
 ## Compatibility and development
 
 This SDK uses semantic versioning. New operations and optional fields are additive. Keep a default branch for future error codes. Deprecations are marked in TypeScript and the [changelog](CHANGELOG.md) with a migration path before removal. Existing imports, resource methods and the `{ data, error }` pattern remain supported.
+
+When upgrading from 0.9.0, check that proxies and mocks preserve HTTP 202 for `vat.validateAsync` and `vat.validateBatchAsync` and HTTP 200 for other successful calls. Unexpected success statuses and inconsistent batch counts now return `parse_error`. If an event loop stall delays a timer, a response decoded after its deadline now reports `timeout`.
 
 ```sh
 npm ci

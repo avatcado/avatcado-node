@@ -54,7 +54,9 @@ function mockApi() {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(((input: string) => {
     const path = new URL(input).pathname;
     return Promise.resolve(
-      new Response(JSON.stringify(BODIES[path]), { status: 200, headers: { 'content-type': 'application/json' } }),
+      new Response(JSON.stringify(BODIES[path]), {
+        status: path.includes('/async') ? 202 : 200, headers: { 'content-type': 'application/json' },
+      }),
     );
   }) as typeof fetch);
 }

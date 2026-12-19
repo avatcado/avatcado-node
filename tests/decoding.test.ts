@@ -12,6 +12,7 @@ type Call = (client: Avatcado) => Promise<AvatcadoResult<unknown>>;
 const validate: Call = c => c.vat.validate({ vatNumber });
 const validateBatch: Call = c => c.vat.validateBatch({ vatNumbers: [vatNumber] });
 const validateEori: Call = c => c.eori.validate({ eoriNumber: 'NL111111111' });
+const queue: Call = c => c.vat.validateAsync({ vatNumber });
 const submit: Call = c => c.vat.validateBatchAsync({ vatNumbers: [vatNumber] });
 
 describe('untrusted response shapes', () => {
@@ -32,19 +33,38 @@ describe('untrusted response shapes', () => {
     ['invalid batch success', validateBatch, { results: [{ data: {} }], summary }],
     ['inconsistent batch summary', validateBatch, { results: [{ data: vat }], summary: { ...summary, failed: 1 } }],
     ['ambiguous item', validateBatch, { results: [{ data: vat, error: {} }], summary }],
-    ['invalid async status', c => c.vat.validateAsync({ vatNumber }), { request_id: 'id', vat_number: vatNumber, status: 'done' }],
+    ['invalid async status', queue, { request_id: 'id', vat_number: vatNumber, status: 'done' }],
     ['queued without batch ID', submit, { status: 'pending', total: 1, accepted: 1, rejected: [] }],
+    ['incomplete count', submit, { batch_id: 'id', status: 'pending', total: 2, accepted: 1, rejected: [] }],
+    ['empty batch', submit, { batch_id: null, status: 'completed', total: 0, accepted: 0, rejected: [] }],
+    ['missing nullable batch ID', submit, {
+      status: 'completed', total: 1, accepted: 0,
+      rejected: [{ vat_number: vatNumber, error: { code: 'invalid_vat_format', message: 'Invalid' } }],
+    }],
     ['invalid rejected item', submit, { batch_id: null, status: 'completed', total: 1, accepted: 0, rejected: [{}] }],
     ['empty rates object', c => c.rates.get('NL'), {}],
     ['invalid list item', c => c.rates.list(), [{ standard_rate: '21' }]],
   ];
 
   it.each(cases)('rejects %s', async (_label, call, data, responseMeta = meta) => {
-    const fetch = async () => Response.json({ data, meta: responseMeta }, { headers: { 'X-Request-Id': 'from-header' } });
+    const status = call === queue || call === submit ? 202 : 200;
+    const fetch = async () => Response.json({ data, meta: responseMeta }, { status, headers: { 'X-Request-Id': 'from-header' } });
     const result = await call(new Avatcado({ apiKey, fetch }));
     expect(result.data).toBeNull();
     expect(result.error).toMatchObject({ code: 'parse_error', requestId: 'from-header' });
     expect(result.error?.message).not.toContain('hidden');
+  });
+
+  const unexpectedStatuses: [string, Call, number, unknown][] = [
+    ['partial validation', validate, 206, vat],
+    ['queued validation', queue, 200, { request_id: 'id', vat_number: vatNumber, status: 'pending' }],
+    ['queued batch', submit, 200, { batch_id: 'id', status: 'pending', total: 1, accepted: 1, rejected: [] }],
+  ];
+  it.each(unexpectedStatuses)('rejects the wrong HTTP status for %s', async (_label, call, status, data) => {
+    const fetch = async () => Response.json({ data, meta }, { status, headers: { 'X-Request-Id': 'from-header' } });
+    const result = await call(new Avatcado({ apiKey, fetch }));
+    expect(result.data).toBeNull();
+    expect(result.error).toMatchObject({ code: 'parse_error', statusCode: status, requestId: 'from-header' });
   });
 
   it('retains the request ID for a malformed payload without response headers', async () => {

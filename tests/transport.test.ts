@@ -124,6 +124,50 @@ describe('cancellation and deadlines', () => {
     expect(getEventListeners(abort.signal, 'abort')).toHaveLength(0);
   });
 
+  it.each(['timeout', 'totalTimeout'] as const)('rejects a late body even if the %s timer cannot run', async limit => {
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const fetch = vi.fn(async () => {
+      // Simulate synchronous work that prevents timer callbacks until after the response.
+      clock = 30;
+      return ok();
+    });
+    const client = new Avatcado({ apiKey, fetch, [limit]: 5 });
+    const result = await client.vat.validate({ vatNumber, requestId: 'trace' });
+    expect(result.data).toBeNull();
+    expect(result.error).toMatchObject({ code: 'timeout', requestId: 'trace' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks the deadline again after decoding a successful body', async () => {
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const body = await ok().json();
+    const response = ok();
+    vi.spyOn(response, 'json').mockResolvedValue({
+      get data() {
+        clock = 30;
+        return body.data;
+      },
+      meta: body.meta,
+    });
+    const client = new Avatcado({ apiKey, fetch: async () => response, totalTimeout: 5 });
+    const result = await client.vat.validate({ vatNumber });
+    expect(result.error?.code).toBe('timeout');
+  });
+
+  it('can retry a late GET within a fresh attempt and the original total timeout', async () => {
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const fetch = vi.fn(async () => {
+      clock = 6;
+      return ok();
+    });
+    const client = new Avatcado({ apiKey, fetch, timeout: 5, maxRetries: 1, totalTimeout: 20, maxRetryDelay: 0 });
+    expect((await client.vat.validate({ vatNumber })).data?.data.valid).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('counts attempts, response bodies and backoff against one total timeout', async () => {
     vi.useFakeTimers();
     const fetch = vi.fn()

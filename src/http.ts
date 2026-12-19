@@ -10,11 +10,12 @@ interface HttpRequestOptions {
   body?: unknown;
   request?: RequestOptions;
   pathTemplate?: string;
+  expectedStatus?: 200 | 202;
 }
 
-type HttpResult =
-  | { data: { json: unknown; headers: Headers; status: number }; error: null }
-  | { data: null; error: AvatcadoError; burstRefusal?: boolean };
+type HttpSuccess = { data: { json: unknown; headers: Headers; status: number }; error: null };
+type HttpFailure = { data: null; error: AvatcadoError; burstRefusal?: boolean };
+type HttpResult = HttpSuccess | HttpFailure;
 
 const MAX_TIMER_MS = 2_147_483_647;
 
@@ -63,11 +64,11 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-function failure(code: string, message: string, requestId?: string): HttpResult {
+function failure(code: string, message: string, requestId?: string): HttpFailure {
   return { data: null, error: new AvatcadoError(message, code, 0, requestId ?? null, '') };
 }
 
-function cancelled(requestId?: string): HttpResult {
+function cancelled(requestId?: string): HttpFailure {
   return failure('aborted', 'Request cancelled.', requestId);
 }
 
@@ -108,8 +109,13 @@ export class HttpClient {
     const { json, headers, status } = response.data;
     const rateLimit = parseRateLimitHeaders(headers);
     try {
+      if (status !== (options.expectedStatus ?? 200)) throw new FieldError('HTTP status');
       const { data, meta } = envelope(json);
-      return { data: { ...decode(data, meta), rateLimit }, error: null };
+      const decoded = decode(data, meta);
+      if (performance.now() >= response.deadline) {
+        return failure('timeout', 'Request timed out.', options.request?.requestId);
+      }
+      return { data: { ...decoded, rateLimit }, error: null };
     } catch (problem) {
       const message = problem instanceof FieldError ? problem.message : 'Malformed response.';
       const id = asRecord(asRecord(json).meta).request_id;
@@ -120,7 +126,9 @@ export class HttpClient {
     }
   }
 
-  async #request(method: string, path: string, options: HttpRequestOptions): Promise<HttpResult> {
+  async #request(
+    method: string, path: string, options: HttpRequestOptions,
+  ): Promise<(HttpSuccess & { deadline: number }) | HttpFailure> {
     const { requestId, signal, totalTimeout = this.#totalTimeout } = options.request ?? {};
     if (totalTimeout !== undefined && !validTimeout(totalTimeout)) {
       return failure('invalid_configuration', 'Use a positive totalTimeout in milliseconds.', requestId);
@@ -140,13 +148,19 @@ export class HttpClient {
       const start = performance.now();
       const timeout = Math.min(this.#timeout, deadline - start);
       if (timeout <= 0) return failure('timeout', 'Request timed out.', requestId);
-      const result = await this.#attempt(url.href, method, body, Math.ceil(timeout), requestId, signal);
+      const attemptDeadline = start + timeout;
+      let result = await this.#attempt(url.href, method, body, Math.ceil(timeout), requestId, signal);
+      // Synchronous work can delay the timer until after a late response wins the race.
+      if (!result.error && performance.now() >= attemptDeadline) {
+        result = failure('timeout', 'Request timed out.', requestId);
+      }
       this.#trace({
         method, path: options.pathTemplate ?? path, attempt: attempt + 1,
         statusCode: result.error ? result.error.statusCode : result.data.status,
         durationMs: Math.round(performance.now() - start),
       });
-      if (!result.error || attempt >= this.#maxRetries) return result;
+      if (!result.error) return { ...result, deadline: attemptDeadline };
+      if (attempt >= this.#maxRetries) return result;
       const wait = retryDelay(result.error, result.burstRefusal === true, method, attempt, this.#maxRetryDelay);
       if (wait === null || wait >= deadline - performance.now()) return result;
       await sleep(wait, signal);
@@ -225,8 +239,9 @@ export class HttpClient {
     if (!response.ok) {
       const body = asRecord(json);
       const detail = asRecord(body.error);
-      const burstRefusal = status === 429 && detail.code === 'burst_limit_exceeded' &&
-        typeof detail.message === 'string' && typeof asRecord(body.meta).request_id === 'string';
+      const id = asRecord(body.meta).request_id;
+      const burstRefusal = status === 429 && detail.code === 'burst_limit_exceeded' && !Object.hasOwn(body, 'data') &&
+        typeof detail.message === 'string' && detail.message.trim() !== '' && typeof id === 'string' && id.trim() !== '';
       return { data: null, error: responseError(response, json, requestId), burstRefusal };
     }
     return { data: { json, headers, status }, error: null };

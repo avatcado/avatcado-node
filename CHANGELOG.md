@@ -12,7 +12,9 @@
 
 ### Changed
 
-- Writes retry only after an explicit pre-dispatch burst refusal. A 503 may follow a completed submission or delivery. GET requests retain their transient failure retry policy. Retries still default to zero.
+- Writes retry only for a complete `429 burst_limit_exceeded` error with a message, request ID and no `data` field. A 503 may follow a completed submission or delivery. Retries still default to zero.
+- Late successes now time out even when synchronous work delays a timer. Only GET operations can retry a timed-out attempt.
+- Update proxies and mocks to preserve HTTP 202 for queued validation and HTTP 200 for other successes. Unexpected 2xx statuses or mismatched async batch counts, status and ID now return `parse_error`. An all-rejected batch must have a null `batch_id`.
 - Error messages exclude untrusted response and transport text. Read echoed request fields directly where needed. Sensitive fields are omitted from ordinary error serialization.
 - Redirects are refused. Custom endpoints require HTTPS outside loopback. Invalid client configuration throws an `AvatcadoError`.
 - Malformed nested responses return `parse_error`. New client error codes include `aborted`, `redirect_error`, `invalid_configuration`, `invalid_signature`, `invalid_timestamp` and `invalid_payload`. Update exhaustive switches over `ClientErrorCode`.

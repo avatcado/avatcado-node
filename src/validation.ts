@@ -108,14 +108,16 @@ export function asyncData(raw: unknown): AsyncValidateData {
 export function asyncBatchData(raw: unknown): AsyncBatchValidateData {
   const data = object(raw);
   const status = choice(data.status, 'status', ['pending', 'completed']);
-  const batchId = data.batchId == null ? null : id(data.batchId, 'batch_id');
+  const batchId = data.batchId === null ? null : id(data.batchId, 'batch_id');
   const total = count(data.total, 'total');
   const accepted = count(data.accepted, 'accepted');
   const rejected = list(data.rejected, 'rejected').map(rawItem => {
     const item = object(rawItem, 'rejected');
     return { ...item, vatNumber: text(item.vatNumber, 'vat_number'), error: itemError(item.error) };
   });
-  if ((status === 'pending') !== (batchId !== null) || (status === 'pending') !== (accepted > 0) ||
-      accepted > total) throw new FieldError('batch_id');
+  if (total === 0 || total !== accepted + rejected.length) throw new FieldError('total');
+  if ((status === 'pending') !== (batchId !== null) || (status === 'pending') !== (accepted > 0)) {
+    throw new FieldError('batch_id');
+  }
   return { ...data, status, batchId, total, accepted, rejected };
 }
