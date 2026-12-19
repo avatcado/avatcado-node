@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0
+
 ### Added
 
 - Configure, test, list, inspect and replay webhooks with `client.webhooks`. Use `verifyWebhook` to verify raw bytes locally and `webhookEventKey` to identify a job across deliveries.

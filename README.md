@@ -8,7 +8,7 @@ Validate VAT, GST and EORI numbers, look up tax rates and receive signed webhook
 
 [API reference](https://docs.avatcado.com) · [Test numbers](https://docs.avatcado.com/test-mode) · [Examples](examples) · [Changelog](CHANGELOG.md)
 
-> The README follows this branch. Webhook management, local verification, the testing helpers and new transport options are unreleased. The first request below also works with 0.9.0.
+> This guide covers 0.10.0. The first request also works with 0.9.0. Webhook management, local verification, testing helpers and call budgets require 0.10.0 or later. Check [npm](https://www.npmjs.com/package/@avatcado/node) for the latest available release.
 
 ## Make your first request
 
@@ -223,7 +223,11 @@ Use opaque request IDs. Avoid logging whole responses, environment variables, ra
 
 This SDK uses semantic versioning. New operations and optional fields are additive. Keep a default branch for future error codes. Deprecations are marked in TypeScript and the [changelog](CHANGELOG.md) with a migration path before removal. Existing imports, resource methods and the `{ data, error }` pattern remain supported.
 
-When upgrading from 0.9.0, check that proxies and mocks preserve HTTP 202 for `vat.validateAsync` and `vat.validateBatchAsync` and HTTP 200 for other successful calls. Unexpected success statuses and inconsistent batch counts now return `parse_error`. If an event loop stall delays a timer, a response decoded after its deadline now reports `timeout`.
+### Migrating from 0.9.0 to 0.10.0
+
+Use HTTPS for remote custom API URLs. Plain HTTP is limited to loopback for local tests. Add a default case to exhaustive switches over `ClientErrorCode` to handle new transport and signature errors. Treat a timeout on a submitted job as an unknown outcome and check its delivery history before trying again.
+
+Check that proxies and mocks preserve HTTP 202 for `vat.validateAsync` and `vat.validateBatchAsync` and HTTP 200 for other successful calls. Unexpected success statuses and inconsistent batch counts now return `parse_error`. If an event loop stall delays a timer, a response decoded after its deadline now reports `timeout`.
 
 ```sh
 npm ci
