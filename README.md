@@ -202,6 +202,8 @@ Pass `signal`, `requestId` and `totalTimeout` alongside the input fields on any 
 
 Retries default to zero. Set `maxRetries` to allow extra attempts. All methods may retry a `429` response with `error.code` set to `burst_limit_exceeded`, a nonblank `error.message` and `meta.request_id`, and no `data` field. Only GET operations may retry timeouts, network failures, 502, 503 or 504. The SDK honors `Retry-After` in seconds or HTTP-date form. Otherwise it waits with jitter, starting at up to 500 ms and doubling to a ceiling of 8 seconds. If the requested wait exceeds `maxRetryDelay` (default 60,000 ms) or the remaining budget, the error is returned immediately.
 
+If an error response stalls after its headers arrive, the SDK still reports a `timeout` with status zero. It uses the received HTTP status and `Retry-After` header to decide whether to retry. An incomplete `429` cannot confirm a burst refusal, so the SDK returns the timeout without retrying.
+
 An interrupted submission, test send or replay may already have succeeded. Check delivery history before trying again. `X-Request-Id` provides correlation only.
 
 ## Error reference

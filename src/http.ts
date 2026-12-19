@@ -14,7 +14,7 @@ interface HttpRequestOptions {
 }
 
 type HttpSuccess = { data: { json: unknown; headers: Headers; status: number }; error: null };
-type HttpFailure = { data: null; error: AvatcadoError; burstRefusal?: boolean };
+type HttpFailure = { data: null; error: AvatcadoError; burstRefusal?: boolean; responseStatus?: number };
 type HttpResult = HttpSuccess | HttpFailure;
 
 const MAX_TIMER_MS = 2_147_483_647;
@@ -37,11 +37,13 @@ function validTimeout(value: number): boolean {
   return Number.isFinite(value) && value >= 1 && value <= MAX_TIMER_MS;
 }
 
-function retryDelay(error: AvatcadoError, refused: boolean, method: string, attempt: number, maxDelay: number): number | null {
+function retryDelay(result: HttpFailure, method: string, attempt: number, maxDelay: number): number | null {
   // Burst limiting precedes dispatch. Even a 503 from a proxy may follow a completed write.
-  const transient = [502, 503, 504].includes(error.statusCode) ||
-    (error.statusCode === 0 && (error.code === 'timeout' || error.code === 'network_error'));
-  if (!refused && !(method === 'GET' && transient)) return null;
+  const { error } = result;
+  const status = result.responseStatus ?? error.statusCode;
+  const transient = [502, 503, 504].includes(status) ||
+    (status === 0 && (error.code === 'timeout' || error.code === 'network_error'));
+  if (result.burstRefusal !== true && !(method === 'GET' && transient)) return null;
 
   if (error.retryAfter !== null) {
     const wait = error.retryAfter * 1000;
@@ -161,7 +163,7 @@ export class HttpClient {
       });
       if (!result.error) return { ...result, deadline: attemptDeadline };
       if (attempt >= this.#maxRetries) return result;
-      const wait = retryDelay(result.error, result.burstRefusal === true, method, attempt, this.#maxRetryDelay);
+      const wait = retryDelay(result, method, attempt, this.#maxRetryDelay);
       if (wait === null || wait >= deadline - performance.now()) return result;
       await sleep(wait, signal);
     }
@@ -190,9 +192,19 @@ export class HttpClient {
     const controller = new AbortController();
     const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
     const timer = setTimeout(() => controller.abort(), timeout);
-    const interrupted = () => parent?.aborted
-      ? cancelled(requestId)
-      : failure('timeout', 'Request timed out after ' + timeout + 'ms', requestId);
+    let received: Response | undefined;
+    const interrupted = (): HttpFailure => {
+      if (parent?.aborted) return cancelled(requestId);
+      const message = 'Request timed out after ' + timeout + 'ms';
+      if (!received) return failure('timeout', message, requestId);
+      // A stalled error body cannot erase a refusal or a server-directed wait.
+      // Keep the timeout's public status zero and use the HTTP status only for retry policy.
+      const id = received.headers.get('x-request-id') ?? requestId;
+      const result = failure('timeout', message, id);
+      const rateLimit = parseRateLimitHeaders(received.headers);
+      Object.assign(result.error, { rateLimit, retryAfter: rateLimit.retryAfter });
+      return { ...result, responseStatus: received.status };
+    };
 
     // Keep cancellation active through the entire body read. Racing also bounds
     // third-party transports that ignore the supplied signal.
@@ -203,7 +215,7 @@ export class HttpClient {
     });
     try {
       const init: RequestInit = { method, headers, body, signal, redirect: 'manual' };
-      const exchange = this.#exchange(url, init, requestId);
+      const exchange = this.#exchange(url, init, requestId, response => { received = response; });
       return await Promise.race([interruption, exchange]);
     } catch (error) {
       if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) return interrupted();
@@ -214,7 +226,9 @@ export class HttpClient {
     }
   }
 
-  async #exchange(url: string, init: RequestInit, requestId?: string): Promise<HttpResult> {
+  async #exchange(
+    url: string, init: RequestInit, requestId: string | undefined, onErrorHeaders: (response: Response) => void,
+  ): Promise<HttpResult> {
     const response = await (this.#fetch ?? globalThis.fetch)(url, init);
     const { headers, status } = response;
     const id = headers.get('x-request-id') ?? requestId ?? null;
@@ -228,6 +242,7 @@ export class HttpClient {
       return failure('API redirect refused.', 'redirect_error');
     }
 
+    if (!response.ok) onErrorHeaders(response);
     let json: unknown;
     try {
       json = await response.json();

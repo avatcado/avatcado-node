@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep HTTP refusals and `Retry-After` delays in effect when an error response times out while the SDK is reading its body.
+
 ## 0.10.0
 
 ### Added
