@@ -26,4 +26,4 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - run: node --test .github/release/npm.test.mjs
+      - run: node --test .github/release/policy-checks.mjs

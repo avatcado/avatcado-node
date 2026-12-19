@@ -10,6 +10,6 @@ The inspection job checks the tarball and its package metadata without npm publi
 
 Keep `RELEASE_ENABLED` unset until CI uploads candidates, main is protected, and both automation identities and registry trust are configured. The numeric GitHub actor and status creator IDs are pinned in `RELEASE_ACTOR_ID` and `RELEASE_APPROVER_ID`. Access to modify these settings or the workflow is release authority.
 
-For a local policy check with Node 24, run `node --test .github/release/npm.test.mjs`. No credentials or external services are required.
+For a local policy check with Node 24, run `node --test .github/release/policy-checks.mjs`. No credentials or external services are required.
 
 To pause new publications, disable the release service and set `RELEASE_ENABLED` to false. Revoke active grants and cancel queued or running jobs. Check npm before retrying an interrupted operation. The workflow sends at most one publish request, then reconciles the registry record and bytes. If the version and download already match, a fresh dispatch completes without another write. A mismatch blocks the release. Never reuse an occupied version. The release service must still verify a clean registry install before promotion.
