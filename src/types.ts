@@ -2,7 +2,9 @@
 
 import type { AvatcadoError } from './errors.js';
 
-export type AvatcadoResult<T> = { data: T; error: null } | { data: null; error: AvatcadoError };
+export type AvatcadoResult<T, E extends AvatcadoError = AvatcadoError> =
+  | { data: T; error: null }
+  | { data: null; error: E };
 
 // --- Error codes ---
 
@@ -27,6 +29,12 @@ export type ErrorCode =
 
 /** Error codes generated client-side by the SDK (not returned by the API). */
 export type ClientErrorCode =
+  | 'invalid_signature'
+  | 'invalid_timestamp'
+  | 'invalid_payload'
+  | 'aborted'
+  | 'redirect_error'
+  | 'invalid_configuration'
   | 'timeout'
   | 'network_error'
   | 'parse_error'
@@ -36,31 +44,43 @@ export type ClientErrorCode =
 
 // --- Configuration ---
 
-export interface AvatcadoOptions {
-  apiKey?: string;
-  baseUrl?: string;
-  /** Per-attempt timeout in milliseconds, covering the request and the response body. Default 30000. */
-  timeout?: number;
-  /**
-   * Extra attempts after a retryable failure. Default 0: the SDK does not retry.
-   *
-   * When set, a burst-limit 429 and a 503 are retried on every method. A timeout, a network
-   * error, a 502 and a 504 are retried on GET requests only (`vat.validate`, `rates.*`,
-   * `eori.validate`), because a POST may already have been accepted. The SDK waits for
-   * `Retry-After` when the API sends it, otherwise 0.5 s doubling up to 8 s.
-   */
-  maxRetries?: number;
-  /**
-   * Longest wait before one retry, in milliseconds. Default 60000. An error whose
-   * `Retry-After` is longer (the monthly quota, a register outage) is returned at once.
-   */
-  maxRetryDelay?: number;
+export type FetchTransport = (url: string, init: RequestInit) => Promise<Response>;
+
+/** One completed HTTP attempt. Dynamic path segments, headers and bodies are excluded. */
+export interface RequestTrace {
+  readonly attempt: number;
+  readonly method: string;
+  readonly path: string;
+  readonly statusCode: number;
+  readonly durationMs: number;
 }
 
-/** Options accepted by calls that take no other parameters. */
+export interface AvatcadoOptions {
+  /** If omitted, the SDK reads AVATCADO_API_KEY. */
+  apiKey?: string;
+  /** HTTPS endpoint. Plain HTTP is permitted for loopback development only. */
+  baseUrl?: string;
+  /** Per-attempt timeout in milliseconds, including the response body. Default 30000. */
+  timeout?: number;
+  /** Optional budget in milliseconds for the whole call, including retry waits. */
+  totalTimeout?: number;
+  /** Extra attempts after a burst refusal, or a transient GET failure. Default 0. */
+  maxRetries?: number;
+  /** Maximum wait for a retry, in milliseconds. Longer Retry-After delays stop retries. Default 60000. */
+  maxRetryDelay?: number;
+  /** Override fetch for this client only. The transport must respect signal and redirect. */
+  fetch?: FetchTransport;
+  /** Receives only timing, method, route template, attempt and HTTP status. */
+  onAttempt?: (trace: RequestTrace) => void;
+}
+
 export interface RequestOptions {
-  /** Sent as `X-Request-Id` and echoed back in `meta.requestId`. */
+  /** Opaque correlation ID sent as X-Request-Id. This does not deduplicate submissions. */
   requestId?: string;
+  /** Cancel in-flight work and retry waits. */
+  signal?: AbortSignal;
+  /** Override the client's total time budget for this call, in milliseconds. */
+  totalTimeout?: number;
 }
 
 /**
@@ -84,10 +104,9 @@ export interface ValidationFlags {
 
 // --- Validate ---
 
-export interface ValidateParams extends ValidationFlags {
+export interface ValidateParams extends ValidationFlags, RequestOptions {
   vatNumber: string;
   requesterVatNumber?: string;
-  requestId?: string;
 }
 
 export interface Company {
@@ -145,12 +164,11 @@ export interface ResponseMeta extends ValidationResultMeta {
 
 // --- EORI ---
 
-export interface EoriValidateParams {
+export interface EoriValidateParams extends RequestOptions {
   /** The EORI number to check. Spaces, dots, dashes and casing are normalized by the API. */
   eoriNumber: string;
   /** Pass `false` to skip the cache and ask the register again. Unset means the API default (`true`). */
   cache?: boolean;
-  requestId?: string;
 }
 
 export interface EoriValidationData {
@@ -216,10 +234,9 @@ export interface ValidateResponse {
 
 // --- Batch Validate ---
 
-export interface ValidateBatchParams extends ValidationFlags {
+export interface ValidateBatchParams extends ValidationFlags, RequestOptions {
   vatNumbers: string[];
   requesterVatNumber?: string;
-  requestId?: string;
 }
 
 export type BatchItemMeta = ValidationResultMeta;
@@ -263,10 +280,9 @@ export interface ValidateBatchResponse {
 
 // --- Async Validate ---
 
-export interface AsyncValidateParams extends ValidationFlags {
+export interface AsyncValidateParams extends ValidationFlags, RequestOptions {
   vatNumber: string;
   requesterVatNumber?: string;
-  requestId?: string;
 }
 
 export interface AsyncValidateData {
@@ -287,10 +303,9 @@ export interface AsyncValidateResponse {
 
 // --- Async Batch Validate ---
 
-export interface AsyncBatchValidateParams extends ValidationFlags {
+export interface AsyncBatchValidateParams extends ValidationFlags, RequestOptions {
   vatNumbers: string[];
   requesterVatNumber?: string;
-  requestId?: string;
 }
 
 export interface AsyncRejectedItem {
@@ -338,4 +353,67 @@ export interface GetRateResponse {
   data: VatRate;
   meta: { requestId: string };
   rateLimit: RateLimitInfo;
+}
+
+// --- Webhook configuration and delivery history ---
+
+export interface WebhookResponse<T> {
+  data: T;
+  meta: { requestId: string };
+  rateLimit: RateLimitInfo;
+}
+
+export interface SetWebhookConfigParams extends RequestOptions {
+  url: string;
+  /** Defaults to true, including updates to a disabled configuration. */
+  enabled?: boolean;
+}
+
+export interface WebhookConfig {
+  url: string;
+  /** Keep this secret on your server. It is omitted by JSON.stringify. */
+  signingSecret: string;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface WebhookAttempt {
+  /** Whether the receiver accepted the callback. */
+  success: boolean;
+  /** Null if the receiver did not return an HTTP response. */
+  statusCode: number | null;
+  durationMs: number;
+}
+
+export interface ListDeliveriesParams extends RequestOptions {
+  /** From 1 to 50. Default 20. */
+  limit?: number;
+  /** Last delivery ID on the previous page. */
+  cursor?: string;
+  status?: 'success' | 'failed';
+}
+
+export interface WebhookDeliverySummary {
+  id: string;
+  eventType: string;
+  url: string;
+  success: boolean;
+  responseStatus: number | null;
+  durationMs: number | null;
+  attemptNumber: number;
+  createdAt: string;
+}
+
+export interface WebhookDeliveryPage {
+  deliveries: WebhookDeliverySummary[];
+  hasMore: boolean;
+}
+
+export interface WebhookDelivery extends WebhookDeliverySummary {
+  /** Parsed JSON with original wire keys. This is not the signed sequence of bytes. */
+  requestPayload: Record<string, unknown>;
+  /** Original HTTP header names, including sensitive signature values. */
+  requestHeaders: Record<string, string>;
+  /** Untrusted receiver text. */
+  responseBody: string | null;
 }

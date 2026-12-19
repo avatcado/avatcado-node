@@ -911,7 +911,7 @@ describe('avatcado.vat.validate()', () => {
 
     expect(result.error).toBeInstanceOf(AvatcadoError);
     expect(result.error!.code).toBe('network_error');
-    expect(result.error!.message).toBe('getaddrinfo ENOTFOUND api.avatcado.com');
+    expect(result.error!.message).toBe('Network request failed');
   });
 
   it('returns AvatcadoError on non-JSON error response', async () => {

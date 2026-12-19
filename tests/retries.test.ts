@@ -12,8 +12,8 @@ const OK_ASYNC = {
   meta: { request_id: 'req_ok' },
 };
 
-function ok(body: unknown) {
-  return () => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+function ok(body: unknown, status = 200) {
+  return () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 }
 
 function apiError(status: number, code: string, headers: Record<string, string> = {}) {
@@ -168,7 +168,7 @@ describe('maxRetries', () => {
   // queue the same validation twice.
   it('does not retry a POST after a timeout, a network error, a 502 or a 504', async () => {
     for (const failure of [abortFailure(), networkFailure(), apiError(502, 'unknown_error'), apiError(504, 'unknown_error')]) {
-      const spy = mockSequence(failure, ok(OK_ASYNC));
+      const spy = mockSequence(failure, ok(OK_ASYNC, 202));
       const { error } = await settle(client(3).vat.validateAsync({ vatNumber: 'DE123456789' }));
       expect(error).not.toBeNull();
       expect(spy).toHaveBeenCalledTimes(1);
@@ -176,15 +176,18 @@ describe('maxRetries', () => {
     }
   });
 
-  it('retries a POST on a burst 429 and on a 503, where nothing was processed', async () => {
-    const spy = mockSequence(
-      apiError(429, 'burst_limit_exceeded', { 'retry-after': '1' }),
-      apiError(503, 'internal_error', { 'retry-after': '5' }),
-      ok(OK_ASYNC),
-    );
+  it('retries a POST only for an explicit pre-dispatch burst refusal', async () => {
+    const spy = mockSequence(apiError(429, 'burst_limit_exceeded', { 'retry-after': '1' }), ok(OK_ASYNC, 202));
     const { error } = await settle(client(2).vat.validateAsync({ vatNumber: 'DE123456789' }));
     expect(error).toBeNull();
-    expect(spy).toHaveBeenCalledTimes(3);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('never retries a POST on a 503, including one with a Retry-After', async () => {
+    const spy = mockSequence(apiError(503, 'internal_error', { 'retry-after': '5' }), ok(OK_ASYNC, 202));
+    const { error } = await settle(client(2).vat.validateAsync({ vatNumber: 'DE123456789' }));
+    expect(error?.statusCode).toBe(503);
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 
   it('sends the same X-Request-Id on every attempt', async () => {

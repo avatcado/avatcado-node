@@ -7,26 +7,18 @@ import Avatcado, {
   isBatchSuccess,
 } from '../src/index.js';
 
-// Runs the SDK against a real Avatcado API in test mode. Test keys never reach a register and
-// use no quota, and the magic numbers below give fixed answers (https://docs.avatcado.com/test-mode).
-//
-//   AVATCADO_TEST_API_KEY=avat_test_... npm test
-//   AVATCADO_BASE_URL=http://localhost:8787   (optional, for a locally running API)
-//
-// Skipped when AVATCADO_TEST_API_KEY is not set.
-const KEY = process.env.AVATCADO_TEST_API_KEY ?? '';
-const BASE_URL = process.env.AVATCADO_BASE_URL;
+import { gatewayUrl } from './gateway.js';
+
+// Direct API targets are forbidden, including the default production URL.
+const BASE_URL = gatewayUrl(process.env.AVATCADO_BASE_URL);
+const KEY = 'avat_test_sdk_fixture';
 const REQUESTER = 'NL123456789B01';
 
-function client(apiKey = KEY, extra: { maxRetries?: number } = {}) {
-  return new Avatcado({ apiKey, ...(BASE_URL ? { baseUrl: BASE_URL } : {}), ...extra });
+function client(apiKey = KEY) {
+  return new Avatcado({ apiKey, baseUrl: BASE_URL });
 }
 
-describe.skipIf(!KEY)('live API in test mode', () => {
-  it('runs with a test key only', () => {
-    expect(KEY).toMatch(/^(avat|vtly)_test_/);
-  });
-
+describe('loopback gateway in test mode', () => {
   describe('vat.validate', () => {
     it('returns a valid number with company details and test-mode meta', async () => {
       const { data, error } = await client().vat.validate({ vatNumber: 'de 111.111.111', requestId: 'sdk-live-1' });
@@ -160,6 +152,12 @@ describe.skipIf(!KEY)('live API in test mode', () => {
     });
   });
 
+  it('refuses async batches with a test key', async () => {
+    const { error } = await client().vat.validateBatchAsync({ vatNumbers: ['DE111111111'] });
+    expect(error).toBeInstanceOf(AuthenticationError);
+    expect(['forbidden', 'tier_insufficient']).toContain(error!.code);
+  });
+
   describe('rates', () => {
     it('lists every country with a standard rate', async () => {
       const { data, error } = await client().rates.list({ requestId: 'sdk-live-rates' });
@@ -230,7 +228,7 @@ describe.skipIf(!KEY)('live API in test mode', () => {
 
   describe('authentication', () => {
     it('maps an unknown key to an AuthenticationError', async () => {
-      const { data, error } = await client('avat_test_0000000000000000000000000000000000000000').rates.list();
+      const { data, error } = await client('avat_test_sdk_unknown').rates.list();
       expect(data).toBeNull();
       expect(error).toBeInstanceOf(AuthenticationError);
       expect(error!.code).toBe('unauthorized');

@@ -30,18 +30,19 @@ describe('malformed 2xx bodies become a parse_error result', () => {
   ];
 
   for (const [name, call] of calls) {
+    const status = name.endsWith('Async') ? 202 : 200;
     it(`${name}: a null body is a parse_error, not a thrown TypeError`, async () => {
-      mockFetch(jsonResponse(null));
+      mockFetch(jsonResponse(null, status));
       const result = await call(new Avatcado(MOCK_API_KEY));
       expect(result.data).toBeNull();
       expect(result.error).toBeInstanceOf(AvatcadoError);
       expect(result.error!.code).toBe('parse_error');
-      expect(result.error!.statusCode).toBe(200);
+      expect(result.error!.statusCode).toBe(status);
       expect(result.error!.requestId).toBe('req_header');
     });
 
     it(`${name}: a body without data is a parse_error`, async () => {
-      mockFetch(jsonResponse({ meta: { request_id: 'req_1' } }));
+      mockFetch(jsonResponse({ meta: { request_id: 'req_1' } }, status));
       const result = await call(new Avatcado(MOCK_API_KEY));
       expect(result.data).toBeNull();
       expect(result.error!.code).toBe('parse_error');
@@ -49,7 +50,7 @@ describe('malformed 2xx bodies become a parse_error result', () => {
     });
 
     it(`${name}: a body without meta.request_id is a parse_error`, async () => {
-      mockFetch(jsonResponse({ data: name === 'rates.list' ? [] : {}, meta: {} }));
+      mockFetch(jsonResponse({ data: name === 'rates.list' ? [] : {}, meta: {} }, status));
       const result = await call(new Avatcado(MOCK_API_KEY));
       expect(result.data).toBeNull();
       expect(result.error!.code).toBe('parse_error');
@@ -57,7 +58,7 @@ describe('malformed 2xx bodies become a parse_error result', () => {
   }
 
   it('vat.validateAsync: names the missing field', async () => {
-    mockFetch(jsonResponse({ data: { request_id: 'r1', status: 'pending' }, meta: { request_id: 'req_1' } }));
+    mockFetch(jsonResponse({ data: { request_id: 'r1', status: 'pending' }, meta: { request_id: 'req_1' } }, 202));
     const result = await new Avatcado(MOCK_API_KEY).vat.validateAsync({ vatNumber: 'DE123456789' });
     expect(result.error!.code).toBe('parse_error');
     expect(result.error!.message).toContain('vat_number');
@@ -66,9 +67,12 @@ describe('malformed 2xx bodies become a parse_error result', () => {
   it('vat.validateBatchAsync: rejected must be a list, batch_id may be null', async () => {
     mockFetch(
       jsonResponse({
-        data: { batch_id: null, status: 'completed', total: 1, accepted: 0, rejected: [] },
+        data: {
+          batch_id: null, status: 'completed', total: 1, accepted: 0,
+          rejected: [{ vat_number: 'XX', error: { code: 'invalid_vat_format', message: 'Invalid format' } }],
+        },
         meta: { request_id: 'req_1' },
-      }),
+      }, 202),
     );
     const ok = await new Avatcado(MOCK_API_KEY).vat.validateBatchAsync({ vatNumbers: ['XX'] });
     expect(ok.error).toBeNull();
@@ -76,7 +80,7 @@ describe('malformed 2xx bodies become a parse_error result', () => {
 
     vi.restoreAllMocks();
     mockFetch(
-      jsonResponse({ data: { batch_id: 'b1', status: 'pending', total: 1, accepted: 1 }, meta: { request_id: 'r' } }),
+      jsonResponse({ data: { batch_id: 'b1', status: 'pending', total: 1, accepted: 1 }, meta: { request_id: 'r' } }, 202),
     );
     const bad = await new Avatcado(MOCK_API_KEY).vat.validateBatchAsync({ vatNumbers: ['DE123456789'] });
     expect(bad.error!.code).toBe('parse_error');

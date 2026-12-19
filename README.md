@@ -1,410 +1,245 @@
-# @avatcado/node
+# Avatcado for Node.js
 
-Official TypeScript SDK for the [Avatcado](https://avatcado.com) VAT validation API. Validate VAT and GST numbers across 32 countries (EU, UK, CH, LI, NO, AU), look up VAT rates by country, and check EORI numbers for the EU, Northern Ireland and Great Britain. See the full [API reference](https://docs.avatcado.com/api-reference).
+<img src="https://www.avatcado.com/logo-512.png" width="64" height="64" alt="" />
 
-## Installation
+[![npm](https://img.shields.io/npm/v/%40avatcado%2Fnode.svg)](https://www.npmjs.com/package/@avatcado/node)
+[![CI](https://github.com/avatcado/avatcado-node/actions/workflows/ci.yml/badge.svg)](https://github.com/avatcado/avatcado-node/actions/workflows/ci.yml)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-```bash
+Validate VAT, GST and EORI numbers, look up tax rates and receive signed webhooks with the official [Avatcado](https://www.avatcado.com) SDK. It works with TypeScript, ES modules and CommonJS on **Node.js 20.19 or later**, with no runtime dependencies.
+
+[API reference](https://docs.avatcado.com) · [Test numbers](https://docs.avatcado.com/test-mode) · [Examples](examples) · [Changelog](CHANGELOG.md)
+
+> This guide covers 0.10.0. The first request also works with 0.9.0. Webhook management, local verification, testing helpers and call budgets require 0.10.0 or later. Check [npm](https://www.npmjs.com/package/@avatcado/node) for the latest available release.
+
+## Make your first request
+
+```sh
 npm install @avatcado/node
 ```
 
-## Quick Start
+[Create a free account](https://www.avatcado.com/sign-up), generate an `avat_test_` key and set `AVATCADO_TEST_KEY` on your server. Save this as `check.mjs` and run `node check.mjs`.
+
+```javascript
+import Avatcado from '@avatcado/node';
+
+const key = process.env.AVATCADO_TEST_KEY;
+if (!key?.startsWith('avat_test_')) throw new Error('Use a test key.');
+
+const client = new Avatcado(key);
+const { data: result, error } = await client.vat.validate({ vatNumber: 'DE111111111' });
+
+if (error) {
+  console.error(error.code);
+  process.exitCode = 1;
+} else {
+  console.log(result.data.valid, result.meta.mode);
+}
+```
+
+Expect `true test`. Test validations use synthetic data and consume no monthly quota. Keep test results separate from customer records. Store live keys on the server and keep them out of source control, browser bundles and mobile apps. For a live client, pass your key directly or set `AVATCADO_API_KEY` and use `new Avatcado({})`.
+
+### Decide what to do next
+
+A completed check can return `valid: false`. An outage leaves the registration unresolved. Try replacing the number in your first request with one of these [test values](https://docs.avatcado.com/test-mode).
+
+| Input | Result | Suggested handling |
+| --- | --- | --- |
+| `DE111111111` | `valid: true` with company details | Check the source and freshness |
+| `DE222222222` | `valid: true` with `company: null` | Accept that the registry may withhold details |
+| `DE000000000` | `valid: false` | Invite the customer to check the number |
+| `DE123` | `ValidationError` with `invalid_vat_format` | Ask for a corrected format |
+| `DE999999999` | `UpstreamError` with `upstream_unavailable` | Keep the order open and retry later |
+| `DE555555555` | Stored result with `stale: true` by default | Review whether a stored answer is sufficient |
+| `RO555555555` | Domestic fallback on eligible plans | Check whether a domestic answer is sufficient |
+| `DE666666666` or `DE777777777` | Burst or monthly limit | Check `retryAfter` and quota reset |
+
+The [checkout reference app](examples/checkout.cjs) implements these decisions. In a checkout of this repository, run `npm ci` and `npm run build` first.
+
+```sh
+node examples/checkout.cjs --all
+node examples/checkout.cjs unavailable
+node examples/checkout.cjs --test
+```
+
+Only `--test` calls the API. It requires `AVATCADO_TEST_KEY`. The other modes run offline.
+
+## Test your application offline
+
+Each `MockTransport` owns its own response queue. It never uses the network or changes global `fetch`. Here is a complete CommonJS example.
+
+```cjs
+const { Avatcado, UpstreamError } = require('@avatcado/node');
+const { MockTransport, mockVatResponse } = require('@avatcado/node/testing');
+
+async function run() {
+  const vatNumber = 'DE999999999';
+  const http = new MockTransport().reply(mockVatResponse(vatNumber, 'unavailable'));
+  const client = new Avatcado({ apiKey: 'offline', fetch: http.fetch });
+  const { error } = await client.vat.validate({ vatNumber });
+  http.assertDone();
+  if (error instanceof UpstreamError) console.log('Retry later');
+}
+
+run().catch(() => { process.exitCode = 1; });
+```
+
+`mockVatResponse(number, outcome)` accepts `valid`, `invalid`, `malformed` or `unavailable`. It simulates the requested outcome. For another endpoint use `reply({ status, headers, body })` with the snake_case API response or pass a fresh `Response`. Queue a transport failure with `fail()`. Both methods accept an optional expected request with `method`, `path` including the query, and optional `body` and `requestId`. Use `assertDone()` after the call to catch unexpected, missing or extra attempts. See the [typed mixed batch](examples/batch.mts).
+
+## Validation and rates
+
+Every API method returns a promise of `{ data, error }`. Check `error` first. On success, `data` contains the typed API payload in `data.data`, metadata in `data.meta` and response limits in `data.rateLimit`. Field names use camelCase. Missing optional validation metadata becomes `null`. New fields pass through.
+
+| Call | Response payload and availability |
+| --- | --- |
+| `client.vat.validate({ vatNumber })` | One VAT or GST check on any plan. Use the `AU` prefix for an ABN |
+| `client.eori.validate({ eoriNumber, cache? })` | One EORI check on any plan. The European Commission covers EU and XI, HMRC covers GB |
+| `client.rates.list()` | Array of VAT and GST rates with `meta.count` |
+| `client.rates.get('NL')` | One country's `standardRate`, `otherRates`, `currency` and `updatedAt` |
+| `client.vat.validateBatch({ vatNumbers })` | Up to 50 numbers on Pro or Business. Ordered `results` and a `summary` |
+| `client.vat.validateAsync({ vatNumber })` | A pending job with its own `requestId` |
+| `client.vat.validateBatchAsync({ vatNumbers })` | Up to 200 on Pro or 1,000 on Business. Check `accepted` and `rejected` |
+
+Rates use no monthly validation quota. EORI registration is independent of VAT registration. Test EORI checks with `NL111111111`, `NL000000000` and `NL999999999` for a valid result, a negative result and an outage.
+
+For synchronous batches use `isBatchSuccess(item)` to narrow each `BatchResult`. Both positive and negative checks count as succeeded. An error item carries `item.error.code` and `item.error.vatNumber`. The deprecated `item.meta.vatNumber` is retained for compatibility. Source and cache fields belong to each successful item. The outer batch metadata holds the HTTP request ID, mode and duration.
+
+### Requester, cache and fallback
+
+All four VAT calls accept optional `requesterVatNumber`, `cache` and `fallback`. Omitted flags stay omitted. By default the API may use cache and, on Pro or Business, a national register during a VIES outage. Supplying a requester switches **both defaults off**. Pass `cache: true` or `fallback: true` explicitly to opt back in. EORI has only the cache option. Passing `cache: false` always skips stored answers.
+
+| `meta.sourceStatus` | Meaning |
+| --- | --- |
+| `live` | Fresh response from `meta.source`, or a simulation with `meta.mode === 'test'` |
+| `cached` | Served from cache |
+| `unavailable` | Registry unavailable, stored result served. Check `stale` and `cachedAt` |
+| `degraded` | A previous VAT result was served after a suspected false negative |
+| `fallback` | A national register confirmed domestic VAT registration during a VIES outage |
+
+EORI uses the first three states. A national register cannot issue a VIES consultation number. For a fresh VIES consultation, check the source, live status, absence of test mode, and the actual `consultationNumber` returned. The SDK never creates a missing number. See [caching](https://docs.avatcado.com/caching) and [supported countries](https://docs.avatcado.com/supported-countries).
+
+### Asynchronous requests
+
+[Async validation](https://docs.avatcado.com/async-validation) requires Pro or Business, an enabled webhook and a live key. Test keys are rejected. A 202 acknowledges submission only. Match the single job's `data.requestId` to the callback's `meta.requestId`. The submission's `meta.requestId` traces the HTTP call.
+
+For a batch, check `data.rejected` immediately. The accepted count plus the number of rejected items must equal `data.total`. If any items were accepted, the status is `pending`. Match `data.batchId` to the callback for those items. An all-rejected batch has status `completed` and a null `batchId`. No callback follows.
+
+## Webhooks
+
+The seven methods below manage the account's webhook on Pro or Business. Configuration changes, test sends and replays affect the account. Use mocks when testing these methods offline.
+
+| Call on `client.webhooks` | Behavior |
+| --- | --- |
+| `getConfig()` | Read `url`, `enabled`, `createdAt` and the sensitive `signingSecret` |
+| `setConfig({ url, enabled })` | Create or update the HTTPS receiver. Omitting `enabled` turns delivery on |
+| `deleteConfig()` | Delete the configuration. Recreating it issues a new secret |
+| `test()` | Send a test event to the enabled URL |
+| `listDeliveries({ limit, cursor, status })` | Optional filters. Use `success` or `failed`, and a limit of 1 to 50, default 20 |
+| `getDelivery(id)` | Inspect one attempt. Stored `requestHeaders` and `requestPayload` retain original keys |
+| `replayDelivery(id)` | Send the stored event to the **current** URL under a new delivery ID |
+
+For test sends and replays, check `data.success` even when the API returns 200. `statusCode` is null if the receiver never answered. For history pagination, if `hasMore` is true pass the last delivery ID as the next `cursor`.
+
+### Verify the raw request
+
+`verifyWebhook` works locally without an API key. Use the original request bytes and the full signing secret. Never parse and reserialize JSON before verification. A stored delivery record cannot reconstruct the original byte sequence.
+
+```typescript
+import { verifyWebhook, webhookEventKey } from '@avatcado/node';
+import { mockWebhook } from '@avatcado/node/testing';
+
+const secret = 'whsec_local_fixture';
+const signed = mockWebhook({
+  secret,
+  body: JSON.stringify({
+    event: 'test',
+    data: { message: 'Hello' },
+    created_at: new Date().toISOString(),
+  }),
+});
+
+const { data: event, error } = verifyWebhook({ ...signed, secret });
+if (error) throw error;
+const key = webhookEventKey(event);
+if (key === null) console.log('Test event received');
+```
+
+The [receiver example](examples/receiver.mjs) handles a Fetch `Request`, a duplicate and a tampered body. For Node HTTP, pass the unmodified `Buffer` and `request.headers`. For a Fetch handler, use `new Uint8Array(await request.arrayBuffer())`. Set a body-size limit at your server.
+
+Verification checks the HMAC-SHA256 signature and rejects timestamps more than 300 seconds in the past or future. Use `toleranceSeconds` to narrow the window. `now` is an optional Unix-seconds clock for tests only. Modern `X-Avatcado-*` and legacy `X-Vatly-*` pairs are accepted. Conflicting or duplicate signature headers fail verification.
+
+Switch on the signed `event.event` field. `validation.completed` can have `valid: false`. `validation.failed` carries an error. `batch.completed` carries mixed results. A `test` event needs no business action. Unsigned delivery headers cannot establish identity.
+
+**Prevent duplicate processing.** Valid events can be delivered more than once. Atomically insert `webhookEventKey(event)` and the event into durable storage with a unique constraint per account and job. Acknowledge duplicates without processing them again. A replay uses the same signed job ID even if the delivery ID, signature and timestamp change. Return 2xx within ten seconds and process stored jobs separately. See [webhook delivery](https://docs.avatcado.com/webhooks).
+
+## Transport and cancellation
 
 ```typescript
 import Avatcado from '@avatcado/node';
+import { MockTransport } from '@avatcado/node/testing';
 
-const avatcado = new Avatcado('avat_live_...');
-
-const { data, error } = await avatcado.vat.validate({ vatNumber: 'NL123456789B01' });
-
-if (error) {
-  console.error(error.message, error.code);
-} else {
-  console.log(data.data.valid, data.data.company?.name);
-}
-```
-
-## Usage
-
-### `avatcado.vat.validate(params)`
-
-Validate a single VAT number. Returns `{ data, error }`.
-
-```typescript
-const { data, error } = await avatcado.vat.validate({
-  vatNumber: 'NL123456789B01',
-  requesterVatNumber: 'DE987654321', // optional, for consultation number
-  cache: false,                       // optional, see "Cache and fallback"
-  fallback: false,                    // optional, see "Cache and fallback"
-  requestId: 'my-trace-id',          // optional, for tracing
+const http = new MockTransport().fail().reply({
+  body: { data: [], meta: { request_id: 'trace-1', count: 0 } },
 });
-
-if (data) {
-  console.log(data.data.valid);              // true
-  console.log(data.data.vatNumber);          // 'NL123456789B01'
-  console.log(data.data.company?.name);      // 'Example BV'
-  console.log(data.data.consultationNumber); // null or string (EU/UK only; never on fallback)
-  console.log(data.meta.requestId);          // 'req_abc123'
-  console.log(data.meta.source);             // 'vies', 'hmrc', ... or e.g. 'anaf' on fallback
-  console.log(data.meta.sourceStatus);       // 'live' | 'cached' | 'unavailable' | 'degraded' | 'fallback'
-  console.log(data.meta.cached);             // true/false (null on older API versions)
-  console.log(data.meta.stale);              // true/false (null on older API versions)
-  console.log(data.meta.cachedAt);           // ISO timestamp when cached, else null
-  console.log(data.rateLimit.remaining);     // 99
-  console.log(data.rateLimit.burstLimit);    // number or null
-  console.log(data.rateLimit.burstRemaining); // number or null
-}
-```
-
-#### Source and fallback
-
-`meta.source` names the registry that produced the served data: `vies`, `hmrc`, `bfs`, `brreg`, `abr`, or `test` in test mode. When VIES is down for a member state, the API consults that country's national register before falling back to stale cache (Pro and Business plans); `source` then names the register (`anaf`, `ares`, `dgfip`, `fssr`, `furs`, `kbo`, `porezna`, `prh`, `rik`, `vid`) and `sourceStatus` is `'fallback'`. `source` is a plain string, not an enum: new registers appear without an SDK release.
-
-| Scenario | `sourceStatus` | `cached` | `stale` | `cachedAt` |
-|---|---|---|---|---|
-| Fresh upstream result | `'live'` | `false` | `false` | `null` |
-| Cache hit (within 25-day TTL) | `'cached'` | `true` | `false` | set |
-| Upstream down, cached row within TTL served | `'unavailable'` | `true` | `false` | set |
-| Upstream down, row beyond TTL served | `'unavailable'` | `true` | `true` | set |
-| VIES returned a suspected false negative, prior row served | `'degraded'` | `true` | varies | set |
-| VIES down, national register answered | `'fallback'` | `false` | `false` | `null` |
-
-Fallback responses never carry a `consultationNumber` (national registers cannot issue one, even with `requesterVatNumber`), and `valid` there means the number is registered for domestic VAT. Some registers publish less than VIES: Latvia (`vid`) returns the company name only, so `company.address` is `null`, and Croatia (`porezna`) returns no company at all. The [supported countries page](https://docs.avatcado.com/supported-countries) lists every register. Fallback and stale responses count toward your quota because data was served; only `503` upstream errors are refunded. API versions that predate these fields omit them, in which case they are `null`.
-
-#### Cache and fallback
-
-Leave `cache` and `fallback` unset to get the API defaults. Both are on by default, and both switch off when you pass `requesterVatNumber`, so a consultation number always comes from a fresh VIES or HMRC check.
-
-| Option | Effect |
-|---|---|
-| `cache: false` | Skip the cache and ask the registry again |
-| `cache: true` with a requester | Accept a cached or stored result next to `requesterVatNumber` |
-| `fallback: false` | Never answer a VIES outage from a national register |
-| `fallback: true` with a requester | Accept a national register answer, which carries no consultation number |
-
-`fallback` applies on Pro and Business plans and is ignored on Free. The same two options exist on `validateBatch`, `validateAsync` and `validateBatchAsync`.
-
-```typescript
-// A consultation number when VIES answers, the stored result when it does not
-const { data } = await avatcado.vat.validate({
-  vatNumber: 'NL123456789B01',
-  requesterVatNumber: 'DE987654321',
-  cache: true,
+const client = new Avatcado({
+  apiKey: 'offline',
+  fetch: http.fetch,
+  timeout: 1000,
+  totalTimeout: 3000,
+  maxRetries: 1,
+  maxRetryDelay: 100,
+  onAttempt: ({ method, path, statusCode }) => console.log(method, path, statusCode),
 });
+const controller = new AbortController();
+const result = await client.rates.list({ requestId: 'trace-1', signal: controller.signal });
+http.assertDone();
+if (result.error) throw result.error;
 ```
 
-### `avatcado.vat.validateBatch(params)`
+Use `fetch` to inject a per-client transport. It receives a URL string and `RequestInit`, including the authorization header. Ensure it respects cancellation, keeps credentials private and never follows redirects. The default base URL is `https://api.avatcado.com`. A custom `baseUrl` must use HTTPS except on loopback.
 
-Validate up to 50 VAT numbers in a single request. Returns `{ data, error }`.
+Pass `signal`, `requestId` and `totalTimeout` alongside the input fields on any call. For positional methods such as `rates.get('NL', options)` and `webhooks.getDelivery(id, options)`, pass them last. For methods without input fields, pass an options object. A caller cancellation stops requests and retry waits with `aborted`. `timeout` covers each attempt and response body, default 30,000 ms. Optional `totalTimeout` covers the whole call, including waits.
 
-```typescript
-import Avatcado, { isBatchSuccess } from '@avatcado/node';
+Retries default to zero. Set `maxRetries` to allow extra attempts. All methods may retry a `429` response with `error.code` set to `burst_limit_exceeded`, a nonblank `error.message` and `meta.request_id`, and no `data` field. Only GET operations may retry timeouts, network failures, 502, 503 or 504. The SDK honors `Retry-After` in seconds or HTTP-date form. Otherwise it waits with jitter, starting at up to 500 ms and doubling to a ceiling of 8 seconds. If the requested wait exceeds `maxRetryDelay` (default 60,000 ms) or the remaining budget, the error is returned immediately.
 
-const avatcado = new Avatcado('avat_live_...');
-const { data, error } = await avatcado.vat.validateBatch({
-  vatNumbers: ['NL123456789B01', 'DE987654321', 'XX000'],
-  requesterVatNumber: 'DE987654321', // optional
-  cache: false,                       // optional
-  fallback: false,                    // optional
-  requestId: 'my-trace-id',          // optional
-});
+An interrupted submission, test send or replay may already have succeeded. Check delivery history before trying again. `X-Request-Id` provides correlation only.
 
-if (data) {
-  console.log(data.data.summary); // { total: 3, succeeded: 2, failed: 1 }
+## Error reference
 
-  for (const item of data.data.results) {
-    if (isBatchSuccess(item)) {
-      console.log(`${item.data.vatNumber} is ${item.data.valid ? 'valid' : 'invalid'}`);
-    } else {
-      console.log(`${item.error.vatNumber} failed: ${item.error.message}`);
-    }
-  }
-}
-```
+API calls return typed failures. Constructing a client with no key or invalid configuration throws. Every returned error extends `AvatcadoError`.
 
-`item.meta.vatNumber` is deprecated in favour of `item.error.vatNumber`. The SDK fills `error.vatNumber` from `meta` for responses from older API versions, so `item.error.vatNumber` is always set.
-
-Successful items expose the same `meta.source`, `meta.sourceStatus`, `meta.cached`, `meta.stale` and `meta.cachedAt` as a single validation; see [Source and fallback](#source-and-fallback). Items never carry `requestId` or `mode`; those live on the batch envelope.
-
-### Async Validation
-
-Submit a VAT number for asynchronous validation. The result is delivered to your configured [webhook URL](https://docs.avatcado.com/webhooks). Requires a Pro or Business plan.
-
-```typescript
-const { data, error } = await avatcado.vat.validateAsync({
-  vatNumber: 'DE123456789',
-});
-
-if (error) {
-  console.error(error.code); // e.g. 'webhook_not_configured'
-} else {
-  console.log(data.data.requestId); // UUID to correlate with webhook delivery
-  console.log(data.data.status);    // 'pending'
-}
-```
-
-### Async Batch Validation
-
-Submit multiple VAT numbers for asynchronous validation. Pro tier supports up to 200 items, Business up to 1,000. Items with invalid formats are rejected immediately and never queued.
-
-```typescript
-const { data, error } = await avatcado.vat.validateBatchAsync({
-  vatNumbers: ['DE123456789', 'NL987654321B01', 'XX000'],
-});
-
-if (error) {
-  console.error(error.message);
-} else {
-  console.log(data.data.batchId);  // UUID (null if all rejected)
-  console.log(data.data.status);   // 'pending' or 'completed'
-  console.log(data.data.accepted); // 2
-  console.log(data.data.rejected); // [{ vatNumber: 'XX000', error: { code, message } }]
-}
-```
-
-### `avatcado.rates.list(options?)`
-
-List VAT rates for all supported countries. Both rates calls accept `{ requestId }` as an optional last argument.
-
-```typescript
-const { data, error } = await avatcado.rates.list();
-
-if (data) {
-  for (const rate of data.data) {
-    console.log(`${rate.countryName}: ${rate.standardRate}%`);
-  }
-}
-```
-
-### `avatcado.rates.get(countryCode, options?)`
-
-Get VAT rates for a specific country.
-
-```typescript
-const { data, error } = await avatcado.rates.get('NL');
-
-if (data) {
-  console.log(data.data.standardRate);  // 21
-  console.log(data.data.otherRates);    // [{ rate: 9, type: 'reduced' }, ...]
-}
-```
-
-### `avatcado.eori.validate(params)`
-
-Check an EORI number (the customs identifier a business needs to import or export goods). GB numbers are checked with HMRC; numbers from the 27 EU member states and XI are checked with the European Commission's EORI validation service. An EORI number is a separate registration from a VAT number.
-
-```typescript
-const { data, error } = await avatcado.eori.validate({
-  eoriNumber: 'GB123456789000',
-  cache: false, // optional: skip the cache and ask the register again
-});
-
-if (data) {
-  console.log(data.data.valid);          // true
-  console.log(data.data.eoriNumber);     // 'GB123456789000'
-  console.log(data.data.company?.name);  // undefined when the holder published no details
-  console.log(data.meta.source);         // 'hmrc' or 'ec_eos'
-  console.log(data.meta.sourceStatus);   // 'live', 'cached' or 'unavailable'
-}
-```
-
-`company` is `null` for many valid numbers: both registers publish a name and address only when the holder consented. Spaces, dots, dashes and casing in `eoriNumber` are normalized by the API, and a Greek number sent with the VAT prefix `EL` is checked under the EORI prefix `GR`.
-
-When the register is down, the API serves the most recent stored answer with `sourceStatus` `'unavailable'`, or returns an `UpstreamError` when it has none. With `cache: false` a stored answer is never served.
-
-A malformed number returns a `ValidationError` with code `invalid_eori_format`. One number per call; there is no batch or async variant.
-
-## Error Handling
-
-Every method returns `{ data, error }` instead of throwing. The `error` is always a `AvatcadoError` (or subclass). Use `instanceof` to narrow:
-
-```typescript
-import Avatcado, { AuthenticationError, RateLimitError, UpstreamError } from '@avatcado/node';
-
-const { data, error } = await avatcado.vat.validate({ vatNumber: 'INVALID' });
-
-if (error) {
-  if (error instanceof RateLimitError) {
-    console.log(`Rate limited. Retry after ${error.retryAfter}s`);
-  } else if (error instanceof UpstreamError) {
-    console.log(`Tax authority unavailable for ${error.vatNumber}. Retry after ${error.retryAfter}s`);
-    console.log(`Recorded validation attempt: ${error.validationId}`); // null in test mode
-  } else if (error instanceof AuthenticationError) {
-    console.log('Invalid API key or insufficient plan');
-  } else {
-    console.log(error.message, error.code, error.statusCode);
-    console.log(error.requestId, error.docsUrl);
-  }
-}
-```
-
-### Error Classes
-
-| Class | Trigger |
-|-------|---------|
-| `AuthenticationError` | `unauthorized`, `tier_insufficient`, `forbidden`, `key_revoked` |
-| `ValidationError` | `invalid_vat_format`, `invalid_eori_format`, `missing_parameter`, `validation_error`, `invalid_json` |
-| `RateLimitError` | `rate_limit_exceeded`, `burst_limit_exceeded` |
+| Class | Common codes |
+| --- | --- |
+| `ValidationError` | `invalid_vat_format`, `invalid_eori_format`, `validation_error`, `missing_parameter`, `invalid_json`, `batch_too_large` |
+| `AuthenticationError` | `unauthorized`, `tier_insufficient`, `key_revoked`, `forbidden` |
+| `RateLimitError` | `burst_limit_exceeded`, `rate_limit_exceeded` |
 | `UpstreamError` | `upstream_unavailable`, `upstream_member_state_unavailable` |
-| `AvatcadoError` | Base class for all errors, including `timeout`, `network_error`, `parse_error`, `unknown_error`, `internal_error`, `not_found`, `webhook_not_configured` |
+| `WebhookVerificationError` | `invalid_signature`, `invalid_timestamp`, `invalid_payload` |
+| `AvatcadoError` | `aborted`, `timeout`, `network_error`, `redirect_error`, `parse_error`, `not_found`, `webhook_not_configured`, `internal_error` |
 
-### Error Properties
+Use `error.code` and `error.statusCode` for decisions. Client failures have status zero. HTTP errors expose `requestId` and `retryAfter` in seconds when available. Rate limits include `limit`, `remaining`, `reset`, `burstLimit` and `burstRemaining`. A quota error may also include `plan`, `limit`, `resetsAt` and `upgradeUrl`. An upstream error can carry a `validationId`. A non-JSON error retains the HTTP status with `unknown_error`. Malformed success data yields `parse_error`.
 
-```typescript
-error.message            // Human-readable message
-error.code               // Machine-readable code (e.g. 'unauthorized', 'rate_limit_exceeded')
-error.statusCode         // HTTP status (0 for network/timeout errors)
-error.requestId          // Request ID (string or null)
-error.docsUrl            // Link to error documentation (string, empty if not provided)
-error.details            // Validation error details (Array<{ field, message }> or null)
-error.vatNumber          // Normalized VAT number from the request, echoed on validation errors (string or null)
-error.requesterVatNumber // Normalized requester VAT number, when one was supplied (string or null)
-error.eoriNumber          // Normalized EORI number, echoed on errors from eori.validate() (string or null)
-error.retryAfter         // Seconds from the Retry-After header (number or null)
+Use opaque request IDs. Avoid logging whole responses, environment variables, raw transport requests or callback headers. Error messages omit remote exception text. Explicit properties such as `error.vatNumber`, `error.requesterVatNumber`, `error.eoriNumber` and `error.details` remain sensitive. The SDK excludes these fields, webhook secrets, URLs and stored delivery bodies from normal object enumeration. `onAttempt` receives a route template, method, attempt number, elapsed milliseconds and status code.
+
+## Compatibility and development
+
+This SDK uses semantic versioning. New operations and optional fields are additive. Keep a default branch for future error codes. Deprecations are marked in TypeScript and the [changelog](CHANGELOG.md) with a migration path before removal. Existing imports, resource methods and the `{ data, error }` pattern remain supported.
+
+### Migrating from 0.9.0 to 0.10.0
+
+Use HTTPS for remote custom API URLs. Plain HTTP is limited to loopback for local tests. Add a default case to exhaustive switches over `ClientErrorCode` to handle new transport and signature errors. Treat a timeout on a submitted job as an unknown outcome and check its delivery history before trying again.
+
+Check that proxies and mocks preserve HTTP 202 for `vat.validateAsync` and `vat.validateBatchAsync` and HTTP 200 for other successful calls. Unexpected success statuses and inconsistent batch counts now return `parse_error`. If an event loop stall delays a timer, a response decoded after its deadline now reports `timeout`.
+
+```sh
+npm ci
+npm run check
 ```
 
-`vatNumber` / `requesterVatNumber` are echoed by the API on validation-endpoint errors (`invalid_vat_format`, `validation_error`, rate-limit, upstream and 500 errors). They are `null` on authentication errors, on client-side errors (`timeout`, `network_error`, `missing_parameter`, …), and on responses from older API versions.
+The public test suite needs no keys. Run individual tests with `npm test` and check source and test types with `npm run typecheck`. The full check also rejects skipped suites and verifies the packed artifact.
 
-`UpstreamError` additionally exposes `validationId` (string or null): the ID of the recorded failed validation attempt. Present only on `upstream_unavailable` / `upstream_member_state_unavailable`, never in test mode.
+Run `npm run verify:package` to test the package alone. Package verification installs a local tarball in a fresh temporary consumer, checks both export paths, compiles strict TypeScript and runs the examples offline. To check a specific local tarball, pass its path after `--`. To compare with the prior npm release, run `npm run verify:compat -- /path/to/avatcado-node-0.9.0.tgz`. This checks the pinned SHA-256 digest before comparing both sets of TypeScript declarations.
 
-A response that is not JSON (a gateway answering for the API) comes back as `unknown_error` with the HTTP status, and still carries `requestId` and `retryAfter` from the headers. A `2xx` body that does not have the documented shape comes back as `parse_error`. No method throws.
+The separate `npm run test:live` requires an explicitly configured local test gateway at `AVATCADO_BASE_URL=http://127.0.0.1:PORT`. It uses a synthetic credential and refuses remote destinations.
 
-### Timeouts and retries
-
-`timeout` is per attempt and covers the request and the response body. The default is 30 seconds. A single validation normally answers in one to three seconds, but when VIES is slow the API keeps retrying it on your behalf and can take longer than 30 seconds to answer. The SDK then returns a `timeout` error with `statusCode` 0. Raise `timeout` if you would rather wait, or set `maxRetries` to have the SDK try again.
-
-Retries are off by default. Set `maxRetries` to turn them on:
-
-```typescript
-const avatcado = new Avatcado({
-  apiKey: 'avat_live_...',
-  maxRetries: 2,          // extra attempts, default 0
-  maxRetryDelay: 60_000,  // ms, longest wait before one retry, default 60000
-});
-```
-
-| Failure | Retried on |
-|---|---|
-| `burst_limit_exceeded` (429) | every method |
-| any `503` | every method |
-| `timeout`, `network_error`, `502`, `504` | GET only: `vat.validate`, `rates.list`, `rates.get`, `eori.validate` |
-| everything else, including `rate_limit_exceeded` | never |
-
-A POST that timed out may already have been accepted, so `validateBatch`, `validateAsync` and `validateBatchAsync` are not retried after a timeout or a dropped connection.
-
-The SDK waits for `Retry-After` when the API sends it, and otherwise 0.5 seconds doubling up to 8 seconds, with jitter. An error whose `Retry-After` is longer than `maxRetryDelay` is returned at once: the monthly quota, and a register outage, where the API asks for 300 seconds. Every error exposes `retryAfter` (seconds, or `null`), so you can schedule those yourself.
-
-## Test Mode
-
-Use test API keys (`avat_test_*`) to validate without hitting real tax authorities.
-
-```typescript
-const avatcado = new Avatcado('avat_test_...');
-const { data } = await avatcado.vat.validate({ vatNumber: 'NL123456789B01' });
-console.log(data?.meta.mode); // 'test'
-```
-
-| Magic VAT Number | Result |
-|-----------------|--------|
-| `NL123456789B01` | Valid, with company info |
-| `XX000000000` | Invalid format error |
-| `DE555555555` | Valid, served from stale cache: `sourceStatus` `'unavailable'`, `stale` `true` |
-| `RO555555555` | Valid via national registry fallback: `source` `'anaf'`, `sourceStatus` `'fallback'`, no consultation number |
-
-`eori.validate()` has its own test numbers: `NL111111111` (valid, with company), `NL222222222` (valid, `company` `null`), `NL000000000` (not valid) and `NL999999999` (`upstream_unavailable`).
-
-See the [test mode docs](https://docs.avatcado.com/test-mode) for the full list of magic numbers.
-
-## Development
-
-```bash
-npm test            # unit tests, HTTP mocked
-npm run typecheck
-npm run build
-```
-
-`tests/live.test.ts` runs the SDK against a real API in test mode. It is skipped unless a test key is set:
-
-```bash
-AVATCADO_TEST_API_KEY=avat_test_... npm test
-```
-
-Test keys use no quota and never reach a tax authority. Set `AVATCADO_BASE_URL` to point the suite at another host.
-
-## Configuration
-
-```typescript
-// String API key
-const avatcado = new Avatcado('avat_live_...');
-
-// Config object
-const avatcado = new Avatcado({
-  apiKey: 'avat_live_...',
-  baseUrl: 'https://api.avatcado.com', // default
-  timeout: 30_000,                   // ms per attempt, default
-  maxRetries: 0,                     // default, see "Timeouts and retries"
-  maxRetryDelay: 60_000,             // ms, default
-});
-
-// Environment variable fallback
-// Set AVATCADO_API_KEY=avat_live_... and pass no key:
-const avatcado = new Avatcado({});
-```
-
-## TypeScript
-
-All types are exported:
-
-```typescript
-import type {
-  AvatcadoOptions,
-  RequestOptions,
-  ValidationFlags,
-  AvatcadoResult,
-  ErrorCode,
-  ClientErrorCode,
-  ValidateParams,
-  VatValidationData,
-  ValidateResponse,
-  ValidateBatchParams,
-  ValidateBatchResponse,
-  AsyncValidateParams,
-  AsyncValidateData,
-  AsyncMeta,
-  AsyncValidateResponse,
-  AsyncBatchValidateParams,
-  AsyncRejectedItem,
-  AsyncBatchValidateData,
-  AsyncBatchValidateResponse,
-  BatchResult,
-  BatchResultSuccess,
-  BatchResultError,
-  BatchItemMeta,
-  BatchSummary,
-  Company,
-  SourceStatus,
-  ValidationResultMeta,
-  ResponseMeta,
-  BatchResponseMeta,
-  RateLimitInfo,
-  OtherRate,
-  VatRate,
-  ListRatesResponse,
-  GetRateResponse,
-  EoriValidateParams,
-  EoriValidationData,
-  EoriSourceStatus,
-  EoriResponseMeta,
-  EoriValidateResponse,
-} from '@avatcado/node';
-import { isBatchSuccess } from '@avatcado/node';
-```
-
-## Requirements
-
-- Node.js >= 20.19 (uses native `fetch`)
-- No runtime dependencies
-
-## License
-
-MIT
+Maintained by Remco de Jongh. [MIT license](LICENSE).
