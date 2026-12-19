@@ -75,9 +75,11 @@ try {
   });
 
   try {
-    run([join(root, 'node_modules/typescript/bin/tsc'), '--strict', '--module', 'NodeNext', '--target', 'ES2022',
-      '--lib', 'ES2022', '--types', 'node', '--verbatimModuleSyntax', '--noUncheckedIndexedAccess',
-      '--exactOptionalPropertyTypes', '--noEmitOnError', ...sources]);
+    const checks = ['--strict', '--module', 'NodeNext', '--target', 'ES2022', '--lib', 'ES2022',
+      '--types', 'node', '--verbatimModuleSyntax', '--noUncheckedIndexedAccess',
+      '--exactOptionalPropertyTypes', '--noEmitOnError', ...sources];
+    run([join(root, 'node_modules/typescript/bin/tsc6'), '--noEmit', ...checks]);
+    run([join(root, 'node_modules/typescript7/bin/tsc'), ...checks]);
   } catch (error) {
     process.stderr.write(error.stdout ?? '');
     throw error;

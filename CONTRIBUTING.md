@@ -9,6 +9,8 @@ npm run check
 
 The check compiles the library and tests, rejects missing or skipped suites, and installs the npm tarball in a temporary project. It compiles the README examples under strict TypeScript and exercises both CommonJS and ES module exports. No API key is needed. During development, run one file with `npm test -- tests/transport.test.ts`.
 
+`npm run typecheck` invokes TypeScript 7 directly because npm can point the `tsc` shortcut at a different version. The [TypeScript compatibility package](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/) supplies the TypeScript 6 compiler API for `tsup` and the public API comparison. The packed consumer must pass strict checks under both compilers.
+
 ## Changing API behavior
 
 Start with a failing test. Use an injected fetch or the helpers in `@avatcado/node/testing`. Check the method, encoded query, JSON body, returned types and error behavior. For new options, exercise omission and each explicit value. Include a cancellation or retry test if your change affects a request's lifetime. Keep customer data, real API keys, signatures and delivery evidence out of all fixtures.

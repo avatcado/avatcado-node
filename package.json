@@ -40,7 +40,7 @@
     "build": "tsup",
     "test": "vitest run",
     "test:live": "vitest run --config vitest.live.config.ts",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json",
+    "typecheck": "node node_modules/typescript7/bin/tsc --noEmit && node node_modules/typescript7/bin/tsc -p tsconfig.tests.json",
     "verify:compat": "tsup && node scripts/verify-package.mjs --baseline",
     "verify:package": "tsup && node scripts/verify-package.mjs",
     "check": "npm run typecheck && node scripts/verify-tests.mjs && npm run verify:package && node --test scripts/verification.test.mjs",
@@ -74,7 +74,8 @@
   "devDependencies": {
     "@types/node": "^25.5.0",
     "tsup": "^8.0.0",
-    "typescript": "^5.4.0",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript7": "npm:typescript@^7.0.2",
     "vitest": "^3.0.0"
   }
 }
