@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Keep HTTP refusals and `Retry-After` delays in effect when an error response times out while the SDK is reading its body.
+- Reject duplicate fields and invalid UTF-8 in API responses. The SDK also rejects duplicate fields in signed events.
 
 ## 0.10.0
 

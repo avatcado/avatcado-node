@@ -1,7 +1,7 @@
 declare const __VERSION__: string;
 
 import { AvatcadoError, ValidationError } from './errors.js';
-import { asRecord, envelope, FieldError, type Fields } from './parse.js';
+import { asRecord, envelope, FieldError, parseJson, type Fields } from './parse.js';
 import { responseError, parseRateLimitHeaders } from './http-error.js';
 import type { AvatcadoOptions, AvatcadoResult, FetchTransport, RateLimitInfo, RequestOptions, RequestTrace } from './types.js';
 
@@ -245,7 +245,8 @@ export class HttpClient {
     if (!response.ok) onErrorHeaders(response);
     let json: unknown;
     try {
-      json = await response.json();
+      const bytes = await response.arrayBuffer();
+      json = parseJson(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     } catch {
       if (response.ok) {
         return failure('Expected JSON response.', 'parse_error');

@@ -204,6 +204,8 @@ Retries default to zero. Set `maxRetries` to allow extra attempts. All methods m
 
 If an error response stalls after its headers arrive, the SDK still reports a `timeout` with status zero. It uses the received HTTP status and `Retry-After` header to decide whether to retry. An incomplete `429` cannot confirm a burst refusal, so the SDK returns the timeout without retrying.
 
+Responses and signed events must be valid UTF-8 JSON with unique keys in each object. An ambiguous error response cannot trigger a second submission.
+
 An interrupted submission, test send or replay may already have succeeded. Check delivery history before trying again. `X-Request-Id` provides correlation only.
 
 ## Error reference
