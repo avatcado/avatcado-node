@@ -362,3 +362,138 @@ test("transient read failures after a lost response never cause a duplicate writ
   assert.equal(writes, 1);
   assert.equal(reads, 4);
 });
+
+test("only post-submit metadata and archive 404s converge, with no second upload", async () => {
+  for (const failedURL of [
+    tarball,
+    "https://registry.npmjs.org/@avatcado%2fnode",
+  ]) {
+    let calls = 0,
+      writes = 0,
+      elapsed = 0;
+    const ready = registry(document(input.version, true));
+    const get = async (url, options) => {
+      assert.equal(options.cache, "no-store");
+      assert.equal(options.redirect, "error");
+      if (url === failedURL && calls++ < 36)
+        return new Response(null, { status: 404 });
+      return ready(url, options);
+    };
+    const read = (signal) =>
+      writes ? releaseState(input, get, signal) : "absent";
+    const delay = async (ms) => {
+      elapsed += ms;
+    };
+    const send = async () => {
+      writes++;
+      throw Error("ambiguous response");
+    };
+    const plan = () =>
+      publish(
+        read,
+        send,
+        delay,
+        async () => {},
+        () => elapsed,
+      );
+    await assert.rejects(
+      publish(
+        (signal) => releaseState(input, get, signal),
+        send,
+        delay,
+        async () => {},
+      ),
+    );
+    assert.equal(writes, 0);
+    calls = 0;
+    assert.equal(await plan(), "recovered");
+    assert.equal(writes, 1);
+    assert.ok(elapsed > 180000 && elapsed < 480000);
+    assert.equal(await plan(), "already published");
+    assert.equal(writes, 1);
+  }
+});
+
+test("post-submit reads honor Retry-After or stop and never repeat an upload", async () => {
+  for (const [retry, expected] of [
+    ["91", 3],
+    ["900", 2],
+    ["garbage", 2],
+  ]) {
+    let elapsed = 0,
+      writes = 0,
+      reads = 0;
+    const read = (signal) => {
+      reads++;
+      if (reads === 1) return "absent";
+      if (reads === 2)
+        return releaseState(
+          input,
+          async () =>
+            new Response(null, {
+              status: 429,
+              headers: { "retry-after": retry },
+            }),
+          signal,
+        );
+      return "present";
+    };
+    const result = publish(
+      read,
+      () => {
+        writes++;
+      },
+      async (ms) => {
+        elapsed += ms;
+      },
+      async () => {},
+      () => elapsed,
+    );
+    if (expected === 3) {
+      assert.equal(await result, "published");
+      assert.ok(elapsed >= 91000);
+    } else await assert.rejects(result);
+    assert.equal(writes, 1);
+    assert.equal(reads, expected);
+  }
+});
+
+test("post-submit conflict stops immediately and all-missing reads have a hard deadline", async () => {
+  for (const conflict of [true, false]) {
+    let elapsed = 0,
+      reads = 0,
+      writes = 0;
+    const read = (signal) => {
+      reads++;
+      if (reads === 1) return "absent";
+      if (conflict)
+        return releaseState(
+          input,
+          registry(document(input.version, true), Buffer.from("other")),
+          signal,
+        );
+      return releaseState(
+        input,
+        async () => new Response(null, { status: 404 }),
+        signal,
+      );
+    };
+    await assert.rejects(
+      publish(
+        read,
+        () => {
+          writes++;
+        },
+        async (ms) => {
+          elapsed += ms;
+        },
+        async () => {},
+        () => elapsed,
+      ),
+    );
+    assert.equal(writes, 1);
+    assert.ok(elapsed <= 480000);
+    if (conflict) assert.equal(reads, 2);
+    else assert.ok(elapsed >= 460000 && reads <= 65);
+  }
+});
