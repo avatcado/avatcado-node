@@ -154,15 +154,41 @@ export function checkPackage(input, data, pkg) {
   assert.deepEqual(pkg.publishConfig, { access: "public" });
 }
 
-class TransientRead extends Error {}
-async function download(url, request, limit) {
+class TransientRead extends Error {
+  constructor(response) {
+    super("Registry propagation has not completed");
+    const value = response.headers.get("retry-after");
+    if (value === null) this.wait = 0;
+    else if (/^\d+$/.test(value)) this.wait = Number(value) * 1000;
+    else {
+      const date = Date.parse(value);
+      assert.equal(new Date(date).toUTCString(), value);
+      this.wait = Math.max(0, date - Date.now());
+    }
+  }
+}
+
+async function download(url, request, limit, reconciliation) {
+  const timeout = AbortSignal.timeout(20000);
   const res = await request(url, {
     redirect: "error",
     credentials: "omit",
-    signal: AbortSignal.timeout(20000),
+    cache: "no-store",
+    signal: reconciliation
+      ? AbortSignal.any([timeout, reconciliation])
+      : timeout,
   });
-  if (res.status === 429 || res.status >= 500) throw new TransientRead();
-  assert.equal(res.status, 200);
+  assert.ok(!res.redirected && (!res.url || res.url === url));
+  if (res.status !== 200) {
+    await res.body?.cancel();
+    if (
+      (reconciliation && res.status === 404) ||
+      res.status === 429 ||
+      res.status >= 500
+    )
+      throw new TransientRead(res);
+    throw Error("Unexpected registry response");
+  }
   let length = 0;
   const chunks = [];
   for await (const chunk of res.body) {
@@ -173,10 +199,15 @@ async function download(url, request, limit) {
   return Buffer.concat(chunks);
 }
 
-export async function releaseState(input, request = fetch) {
+export async function releaseState(input, request = fetch, reconciliation) {
   const all = JSON.parse(
     (
-      await download(registry + "/@avatcado%2fnode", request, 8 * 1024 * 1024)
+      await download(
+        registry + "/@avatcado%2fnode",
+        request,
+        8 * 1024 * 1024,
+        reconciliation,
+      )
     ).toString("utf8"),
   );
   assert.equal(all.name, packageName);
@@ -196,13 +227,22 @@ export async function releaseState(input, request = fetch) {
     item.dist.tarball,
     registry + "/" + packageName + "/-/node-" + input.version + ".tgz",
   );
-  verifyBytes(input, await download(item.dist.tarball, request, maxSize));
+  verifyBytes(
+    input,
+    await download(item.dist.tarball, request, maxSize, reconciliation),
+  );
   assert.equal(latest, input.version);
   return "present";
 }
 
 // A registry timeout may follow a successful write. Reconcile by reading only.
-export async function publish(read, send, delay, beforeWrite) {
+export async function publish(
+  read,
+  send,
+  delay,
+  beforeWrite,
+  now = () => performance.now(),
+) {
   const initial = await read();
   if (initial === "present") return "already published";
   assert.equal(initial, "absent");
@@ -213,14 +253,23 @@ export async function publish(read, send, delay, beforeWrite) {
   } catch {
     uncertain = true;
   }
-  for (let i = 0; i < 8; i++) {
-    await delay(5000);
+  // Registry metadata may appear several minutes before the CDN serves the
+  // exact tarball. Only safe public GETs run inside this bounded read phase.
+  const budget = 480000;
+  const end = now() + budget;
+  const deadline = AbortSignal.timeout(budget);
+  let wait = 10000;
+  for (let i = 0; i < 48 && now() + wait < end; i++) {
+    await delay(wait);
+    if (now() >= end || deadline.aborted) break;
+    wait = 10000;
     try {
-      if ((await read()) === "present")
-        return uncertain ? "recovered" : "published";
+      const state = await read(deadline);
+      if (state === "present") return uncertain ? "recovered" : "published";
+      assert.equal(state, "absent");
     } catch (error) {
-      if (!(error instanceof TransientRead) && error.name !== "TimeoutError")
-        throw error;
+      if (error instanceof TransientRead) wait = Math.max(wait, error.wait);
+      else if (error.name !== "TimeoutError") throw error;
     }
   }
   throw Error("No matching publication found");
@@ -287,7 +336,7 @@ async function main(env, action) {
     major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1))),
   );
   const result = await publish(
-    () => releaseState(input),
+    (signal) => releaseState(input, fetch, signal),
     () => {
       execFileSync(
         "npm",
