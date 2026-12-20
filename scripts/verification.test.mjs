@@ -42,3 +42,13 @@ test('rejects a packed artifact with a broken CommonJS export', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('declarations use the compiler API and the native checker remains available independently', async () => {
+  const { default: ts } = await import('typescript');
+  assert.equal(typeof ts.sys?.useCaseSensitiveFileNames, 'boolean');
+  const source = ts.createSourceFile('public.d.ts', 'export interface Public {}', ts.ScriptTarget.Latest);
+  assert.ok(ts.isInterfaceDeclaration(source.statements[0]));
+  const native = spawnSync(process.execPath, ['node_modules/typescript7/bin/tsc', '--version'], { encoding: 'utf8' });
+  assert.equal(native.status, 0, native.stderr);
+  assert.match(native.stdout, /^Version 7\./);
+});
