@@ -33,6 +33,22 @@ function sign(raw: string | Buffer, timestamp = String(now)) {
 const headers = sign(body);
 
 describe('raw webhook signatures', () => {
+  it('rejects conflicting fields in an authenticated payload', () => {
+    const raw = body.replace('"message"', '"message":"other","mess\\u0061ge"');
+    expect(verifyWebhook({ body: raw, headers: sign(raw), secret, now }).error?.code).toBe('invalid_payload');
+    expect(verifyWebhook({ body: raw, headers, secret, now }).error?.code).toBe('invalid_signature');
+  });
+
+  it('distinguishes sibling keys from object syntax inside strings', () => {
+    const message = 'a } { "message": "\\\\", "message": "🡪"';
+    const raw = JSON.stringify({
+      ...test, data: { message }, future: [{ message }, { message }], 'a"b': { 'a"b': message },
+    });
+    const result = verifyWebhook({ body: raw, headers: sign(raw), secret, now });
+    expect(result.error).toBeNull();
+    expect(result.data).toMatchObject({ event: 'test', data: { message } });
+  });
+
   it.each([body, Buffer.from(body), new TextEncoder().encode(body)])('authenticates raw UTF-8 bytes', raw => {
     const result = verifyWebhook({ body: raw, headers: new Headers(headers), secret, now });
     expect(result.error).toBeNull();
