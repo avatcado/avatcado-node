@@ -5,6 +5,37 @@ export class FieldError extends Error {
   }
 }
 
+// JSON.parse validates the grammar but discards earlier values of repeated keys.
+// Walk the validated text so duplicate fields cannot authorize another write.
+export function parseJson(raw: string): unknown {
+  const value: unknown = JSON.parse(raw);
+  const objects: Set<string>[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === '{') {
+      objects.push(new Set());
+    } else if (raw[i] === '}') {
+      objects.pop();
+    } else if (raw[i] === '"') {
+      const start = i;
+      let escaped = false;
+      while (raw[++i] !== '"') {
+        if (raw[i] === '\\') {
+          escaped = true;
+          i++;
+        }
+      }
+      const end = i;
+      while (raw[i + 1] === ' ' || raw[i + 1] === '\n' || raw[i + 1] === '\t' || raw[i + 1] === '\r') i++;
+      if (raw[i + 1] !== ':') continue;
+      const key: string = escaped ? JSON.parse(raw.slice(start, end + 1)) : raw.slice(start + 1, end);
+      const keys = objects[objects.length - 1];
+      if (keys.has(key)) throw new FieldError('duplicate key');
+      keys.add(key);
+    }
+  }
+  return value;
+}
+
 export type Fields = Record<string, unknown>;
 
 export function isObject(value: unknown): value is Fields {

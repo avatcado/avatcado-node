@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { AvatcadoError } from './errors.js';
-import { camelCase, FieldError, id, object, text } from './parse.js';
+import { camelCase, FieldError, id, object, parseJson, text } from './parse.js';
 import { batchData, vatData, vatMeta } from './validation.js';
 import type { AvatcadoResult, BatchResult, BatchSummary, ValidationResultMeta, VatValidationData } from './types.js';
 
@@ -153,7 +153,7 @@ export function verifyWebhook(
   }
   try {
     const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-    return { data: parseEvent(JSON.parse(raw)), error: null };
+    return { data: parseEvent(parseJson(raw)), error: null };
   } catch {
     return failure('invalid_payload');
   }

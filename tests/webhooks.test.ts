@@ -158,6 +158,30 @@ describe('webhook history', () => {
 });
 
 describe('no duplicate writes', () => {
+  const invalidMessage = Buffer.concat([
+    Buffer.from('{"error":{"code":"burst_limit_exceeded","message":"'),
+    Buffer.from([0xff]),
+    Buffer.from('"},"meta":{"request_id":"r"}}'),
+  ]);
+  it.each([
+    ['conflicting codes', '{"error":{"code":"rate_limit_exceeded","code":"burst_limit_exceeded","message":"wait"},"meta":{"request_id":"r"}}'],
+    ['escaped duplicate', String.raw`{"error":{"code":"rate_limit_exceeded","c\u006fde" : "burst_limit_exceeded","message":"wait"},"meta":{"request_id":"r"}}`],
+    ['duplicate envelope', '{"error":{},"error":{"code":"burst_limit_exceeded","message":"wait"},"meta":{"request_id":"r"}}'],
+    ['invalid UTF-8', invalidMessage],
+  ] as const)('never resends a write on 429 with %s', async (_label, body) => {
+    const fetch = vi.fn(async () => new Response(body, { status: 429, headers: { 'Retry-After': '0' } }));
+    const result = await new Avatcado({ apiKey, fetch, maxRetries: 1 }).webhooks.test();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(result.error?.statusCode).toBe(429);
+  });
+
+  it('rejects conflicting successful results', async () => {
+    const raw = JSON.stringify({ data: attempt, meta }).replace('"success":false', '"success":true,"success":false');
+    const fetch = vi.fn(async () => new Response(raw));
+    const result = await new Avatcado({ apiKey, fetch }).webhooks.test();
+    expect(result.error?.code).toBe('parse_error');
+  });
+
   const writes: [string, (client: Avatcado) => Promise<AvatcadoResult<unknown>>][] = [
     ['batch', c => c.vat.validateBatch({ vatNumbers: ['DE111111111'] })],
     ['async', c => c.vat.validateAsync({ vatNumber: 'DE111111111' })],

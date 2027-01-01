@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 
 const mandatory = [
   'avatcado', 'contract', 'decoding', 'eori', 'gateway', 'params',
-  'retries', 'robustness', 'testing', 'transport', 'verify', 'webhooks',
+  'retries', 'robustness', 'testing', 'timeout-headers', 'transport', 'verify', 'webhooks',
 ];
 
 export function verifyReport(report) {

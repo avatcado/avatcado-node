@@ -10,7 +10,7 @@ Validate VAT, GST and EORI numbers, look up tax rates and receive signed webhook
 
 [API reference](https://docs.avatcado.com) · [Test numbers](https://docs.avatcado.com/test-mode) · [Examples](examples) · [Changelog](CHANGELOG.md)
 
-> This guide covers 0.10.0. The first request also works with 0.9.0. Webhook management, local verification, testing helpers and call budgets require 0.10.0 or later. Check [npm](https://www.npmjs.com/package/@avatcado/node) for the latest available release.
+> This guide covers 0.10.1. The first request also works with 0.9.0. Webhook management, local verification, testing helpers and call budgets require 0.10.0 or later. Check [npm](https://www.npmjs.com/package/@avatcado/node) for the latest available release.
 
 ## Make your first request
 
@@ -201,6 +201,10 @@ Use `fetch` to inject a per-client transport. It receives a URL string and `Requ
 Pass `signal`, `requestId` and `totalTimeout` alongside the input fields on any call. For positional methods such as `rates.get('NL', options)` and `webhooks.getDelivery(id, options)`, pass them last. For methods without input fields, pass an options object. A caller cancellation stops requests and retry waits with `aborted`. `timeout` covers each attempt and response body, default 30,000 ms. Optional `totalTimeout` covers the whole call, including waits.
 
 Retries default to zero. Set `maxRetries` to allow extra attempts. All methods may retry a `429` response with `error.code` set to `burst_limit_exceeded`, a nonblank `error.message` and `meta.request_id`, and no `data` field. Only GET operations may retry timeouts, network failures, 502, 503 or 504. The SDK honors `Retry-After` in seconds or HTTP-date form. Otherwise it waits with jitter, starting at up to 500 ms and doubling to a ceiling of 8 seconds. If the requested wait exceeds `maxRetryDelay` (default 60,000 ms) or the remaining budget, the error is returned immediately.
+
+If an error response stalls after its headers arrive, the SDK still reports a `timeout` with status zero. It uses the received HTTP status and `Retry-After` header to decide whether to retry. An incomplete `429` cannot confirm a burst refusal, so the SDK returns the timeout without retrying.
+
+Responses and signed events must be valid UTF-8 JSON with unique keys in each object. An ambiguous error response cannot trigger a second submission.
 
 An interrupted submission, test send or replay may already have succeeded. Check delivery history before trying again. `X-Request-Id` provides correlation only.
 

@@ -1,6 +1,7 @@
 import { getEventListeners } from 'node:events';
 import { inspect } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as wire from '../src/parse.js';
 import Avatcado, { type RequestTrace, RateLimitError, ValidationError } from '../src/index.js';
 
 const apiKey = 'avat_test_sdk_fixture';
@@ -144,7 +145,7 @@ describe('cancellation and deadlines', () => {
     vi.spyOn(performance, 'now').mockImplementation(() => clock);
     const body = await ok().json();
     const response = ok();
-    vi.spyOn(response, 'json').mockResolvedValue({
+    vi.spyOn(wire, 'parseJson').mockReturnValueOnce({
       get data() {
         clock = 30;
         return body.data;
@@ -153,6 +154,7 @@ describe('cancellation and deadlines', () => {
     });
     const client = new Avatcado({ apiKey, fetch: async () => response, totalTimeout: 5 });
     const result = await client.vat.validate({ vatNumber });
+    expect(clock).toBe(30);
     expect(result.error?.code).toBe('timeout');
   });
 
