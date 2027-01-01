@@ -143,8 +143,8 @@ export type SourceStatus = 'live' | 'cached' | 'unavailable' | 'degraded' | 'fal
 export interface ValidationResultMeta {
   /**
    * Registry that produced the served data: `vies`, `hmrc`, `bfs`, `brreg`, `abr`,
-   * a national registry (`anaf`, `ares`, `dgfip`, `fssr`, `furs`, `kbo`, `porezna`, `prh`,
-   * `rik`, `vid`) when `sourceStatus` is `'fallback'`, or `test` in test mode. A plain
+   * a national registry (`aeat`, `anaf`, `ares`, `dgfip`, `fssr`, `furs`, `kbo`, `porezna`, `prh`,
+   * `rik`, `skat`, `vid`) when `sourceStatus` is `'fallback'`, or `test` in test mode. A plain
    * string, not an enum: new registries appear without an SDK release.
    */
   source: string | null;
